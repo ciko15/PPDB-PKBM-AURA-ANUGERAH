@@ -12592,6 +12592,22 @@ async function loadHtmlPagesData() {
         htmlPagesList = merged;
         try { localStorage.setItem('ppdb_html_pages', JSON.stringify(htmlPagesList)); } catch (e) {}
         renderHtmlPagesSection();
+      } else {
+        // Fallback: cek key lama ppdb_html_pages di cloud jika index baru belum ada
+        const legacyCloud = await callAPI({ action: "getAppSetting", key: "ppdb_html_pages" });
+        if (Array.isArray(legacyCloud) && legacyCloud.length > 0) {
+          const localMap = new Map(htmlPagesList.map(p => [p.id, p]));
+          for (const item of legacyCloud) {
+            if (!localMap.has(item.id)) localMap.set(item.id, item);
+          }
+          htmlPagesList = Array.from(localMap.values());
+          try { localStorage.setItem('ppdb_html_pages', JSON.stringify(htmlPagesList)); } catch (e) {}
+          renderHtmlPagesSection();
+          // Migrasi ke format chunked per-item agar sinkron di semua perangkat
+          for (const p of htmlPagesList) {
+            saveStoredHtmlPages(htmlPagesList, p);
+          }
+        }
       }
     } catch (err) {
       console.warn("Gagal sinkronisasi halaman HTML dari cloud:", err.message);
