@@ -12484,6 +12484,8 @@ function isHtmlPageAdmin() {
   return Boolean(currentUser && currentUser.role === 'Super Admin');
 }
 
+const HTML_PAGES_CHUNK_SIZE = 40000;
+
 function getStoredHtmlPages() {
   try {
     const raw = localStorage.getItem('ppdb_html_pages');
@@ -12497,16 +12499,64 @@ function getStoredHtmlPages() {
   return [];
 }
 
-function saveStoredHtmlPages(list) {
+async function saveSingleHtmlPageToCloud(page) {
+  if (typeof callAPI !== 'function' || !page || !page.id) return;
+  const content = String(page.content || '');
+  const totalChunks = Math.max(1, Math.ceil(content.length / HTML_PAGES_CHUNK_SIZE));
+  for (let i = 0; i < totalChunks; i++) {
+    const chunk = content.slice(i * HTML_PAGES_CHUNK_SIZE, (i + 1) * HTML_PAGES_CHUNK_SIZE);
+    await callAPI({
+      action: "saveAppSetting",
+      key: `ppdb_html_page_${page.id}_p${i}`,
+      val: chunk
+    });
+  }
+  await callAPI({
+    action: "saveAppSetting",
+    key: `ppdb_html_page_${page.id}_meta`,
+    val: { id: page.id, totalChunks }
+  });
+}
+
+async function loadSingleHtmlPageFromCloud(metaItem) {
+  if (typeof callAPI !== 'function' || !metaItem || !metaItem.id) return null;
+  try {
+    const meta = await callAPI({ action: "getAppSetting", key: `ppdb_html_page_${metaItem.id}_meta` });
+    const totalChunks = (meta && typeof meta.totalChunks === 'number' && meta.totalChunks > 0) ? meta.totalChunks : 1;
+    let fullContent = '';
+    for (let i = 0; i < totalChunks; i++) {
+      const part = await callAPI({ action: "getAppSetting", key: `ppdb_html_page_${metaItem.id}_p${i}` });
+      if (typeof part === 'string') fullContent += part;
+    }
+    return { ...metaItem, content: fullContent };
+  } catch (e) {
+    console.warn(`Gagal memuat konten cloud untuk ${metaItem.id}:`, e.message);
+    return null;
+  }
+}
+
+function saveStoredHtmlPages(list, changedPage = null) {
   try {
     localStorage.setItem('ppdb_html_pages', JSON.stringify(list));
   } catch (e) {
     console.warn("Gagal menyimpan ppdb_html_pages lokal:", e);
   }
   if (typeof callAPI === 'function') {
-    callAPI({ action: "saveAppSetting", key: "ppdb_html_pages", val: list }).catch(err => {
-      console.warn("Gagal sinkron ppdb_html_pages ke cloud:", err.message);
+    const indexList = list.map(p => ({
+      id: p.id,
+      title: p.title,
+      desc: p.desc || '',
+      createdAt: p.createdAt || '',
+      updatedAt: p.updatedAt || ''
+    }));
+    callAPI({ action: "saveAppSetting", key: "ppdb_html_pages_index", val: indexList }).catch(err => {
+      console.warn("Gagal sinkron index ppdb_html_pages ke cloud:", err.message);
     });
+    if (changedPage) {
+      saveSingleHtmlPageToCloud(changedPage).catch(err => {
+        console.warn("Gagal sinkron konten halaman HTML ke cloud:", err.message);
+      });
+    }
   }
 }
 
@@ -12516,9 +12566,30 @@ async function loadHtmlPagesData() {
 
   if (typeof callAPI === 'function') {
     try {
-      const res = await callAPI({ action: "getAppSetting", key: "ppdb_html_pages" });
-      if (Array.isArray(res)) {
-        htmlPagesList = res;
+      const cloudIndex = await callAPI({ action: "getAppSetting", key: "ppdb_html_pages_index" });
+      if (Array.isArray(cloudIndex) && cloudIndex.length > 0) {
+        const localMap = new Map(htmlPagesList.map(p => [p.id, p]));
+        const merged = [];
+        for (const metaItem of cloudIndex) {
+          const localItem = localMap.get(metaItem.id);
+          if (localItem && localItem.content && localItem.updatedAt === metaItem.updatedAt) {
+            merged.push(localItem);
+          } else {
+            const loaded = await loadSingleHtmlPageFromCloud(metaItem);
+            if (loaded && loaded.content) {
+              merged.push(loaded);
+            } else if (localItem) {
+              merged.push(localItem);
+            }
+          }
+        }
+        // Pertahankan item lokal yang belum sempat tersinkron ke cloud
+        for (const localItem of htmlPagesList) {
+          if (!merged.some(m => m.id === localItem.id)) {
+            merged.push(localItem);
+          }
+        }
+        htmlPagesList = merged;
         try { localStorage.setItem('ppdb_html_pages', JSON.stringify(htmlPagesList)); } catch (e) {}
         renderHtmlPagesSection();
       }
@@ -12692,19 +12763,22 @@ function saveHtmlPageForm() {
     return;
   }
 
+  let savedPage = null;
   if (id) {
     const idx = htmlPagesList.findIndex(p => p.id === id);
     if (idx !== -1) {
-      htmlPagesList[idx] = { ...htmlPagesList[idx], title, desc, content, updatedAt: new Date().toISOString() };
+      savedPage = { ...htmlPagesList[idx], title, desc, content, updatedAt: new Date().toISOString() };
+      htmlPagesList[idx] = savedPage;
       activeHtmlPageId = id;
     }
   } else {
     const newId = 'html-' + Date.now();
-    htmlPagesList.unshift({ id: newId, title, desc, content, createdAt: new Date().toISOString() });
+    savedPage = { id: newId, title, desc, content, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    htmlPagesList.unshift(savedPage);
     activeHtmlPageId = newId;
   }
 
-  saveStoredHtmlPages(htmlPagesList);
+  saveStoredHtmlPages(htmlPagesList, savedPage);
   closeModalHtmlPage();
   renderHtmlPagesSection();
 
