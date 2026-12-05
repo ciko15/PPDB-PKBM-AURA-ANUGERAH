@@ -12578,15 +12578,21 @@ async function loadHtmlPagesData() {
             const loaded = await loadSingleHtmlPageFromCloud(metaItem);
             if (loaded && loaded.content) {
               merged.push(loaded);
-            } else if (localItem) {
+            } else if (localItem && localItem.content) {
               merged.push(localItem);
+              saveSingleHtmlPageToCloud(localItem).catch(() => {});
+            } else {
+              merged.push({ ...metaItem, content: '' });
             }
           }
         }
-        // Pertahankan item lokal yang belum sempat tersinkron ke cloud
+        // Pertahankan item lokal yang belum sempat tersinkron ke cloud & upload otomatis
         for (const localItem of htmlPagesList) {
           if (!merged.some(m => m.id === localItem.id)) {
             merged.push(localItem);
+            if (localItem.content) {
+              saveSingleHtmlPageToCloud(localItem).catch(() => {});
+            }
           }
         }
         htmlPagesList = merged;
