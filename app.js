@@ -11883,11 +11883,9 @@ function simpanNotifikasiKeLokal(notifItem) {
       url: notifItem.url || '/portal',
       targetRole: notifItem.targetRole || 'Semua',
       targetUsername: notifItem.targetUsername || '',
-      tag: notifItem.tag || '',
-      isRead: false
+      isRead: Boolean(notifItem.isRead)
     };
     logs.unshift(newItem);
-    // Batasi 40 notifikasi terakhir
     logs = logs.slice(0, 40);
     localStorage.setItem('ppdb_notif_logs', JSON.stringify(logs));
   } catch (e) { }
