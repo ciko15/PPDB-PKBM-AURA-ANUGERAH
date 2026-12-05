@@ -12481,7 +12481,7 @@ let htmlPagesList = [];
 let activeHtmlPageId = null;
 
 function isHtmlPageAdmin() {
-  return Boolean(currentUser && (currentUser.role === 'Admin' || currentUser.role === 'Super Admin'));
+  return Boolean(currentUser && currentUser.role === 'Super Admin');
 }
 
 function getStoredHtmlPages() {
@@ -12622,7 +12622,7 @@ function renderActiveHtmlPageViewer() {
 
 function openModalHtmlPage(editId = null) {
   if (!isHtmlPageAdmin()) {
-    Swal.fire('Akses Ditolak', 'Hanya Admin yang dapat menambah atau mengubah halaman HTML.', 'warning');
+    Swal.fire('Akses Ditolak', 'Hanya Super Admin yang dapat menambah atau mengubah halaman HTML.', 'warning');
     return;
   }
   const modal = document.getElementById('modal-html-page');
