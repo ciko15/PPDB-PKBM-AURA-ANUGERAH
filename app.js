@@ -12684,9 +12684,23 @@ function renderHtmlPagesSection() {
   }
 }
 
-function selectHtmlPage(id) {
+async function selectHtmlPage(id) {
   activeHtmlPageId = id;
   renderHtmlPagesSection();
+
+  const page = htmlPagesList.find(p => p.id === id);
+  if (page && !page.content && typeof loadSingleHtmlPageFromCloud === 'function') {
+    const descEl = document.getElementById('html-viewer-desc');
+    if (descEl) descEl.textContent = 'Memuat konten halaman HTML dari cloud...';
+    const loaded = await loadSingleHtmlPageFromCloud(page);
+    if (loaded && loaded.content) {
+      page.content = loaded.content;
+      try { localStorage.setItem('ppdb_html_pages', JSON.stringify(htmlPagesList)); } catch (e) {}
+      renderActiveHtmlPageViewer();
+    } else if (descEl) {
+      descEl.textContent = 'Konten belum tersinkron di cloud. Buka/simpan ulang dari akun Super Admin.';
+    }
+  }
 }
 
 function renderActiveHtmlPageViewer() {
