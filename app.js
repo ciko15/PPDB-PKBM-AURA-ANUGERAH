@@ -611,6 +611,7 @@ function switchMobileTab(targetId, btnEl, recordHistory = true) {
   if (targetId === 'section-users') loadAllUsers();
   if (targetId === 'section-api-keys') loadApiKeys();
   if (targetId === 'section-kegiatan') loadKegiatanData();
+  if (targetId === 'section-html-pages') loadHtmlPagesData();
   if (targetId === 'section-info-tk') loadTKData();
   if (targetId === 'section-notifikasi') loadPushNotificationSection();
   if (targetId === 'section-more-menu') loadMoreMenuSection();
@@ -732,6 +733,7 @@ function setupEventListeners() {
       if (targetId === 'section-users') loadAllUsers();
       if (targetId === 'section-api-keys') loadApiKeys();
       if (targetId === 'section-kegiatan') loadKegiatanData();
+  if (targetId === 'section-html-pages') loadHtmlPagesData();
       if (targetId === 'section-info-tk') loadTKData();
 
       if (window.lucide && typeof window.lucide.createIcons === 'function') {
@@ -12475,5 +12477,286 @@ window.dismissPWAInstallBanner = dismissPWAInstallBanner;
 window.openIosInstallModal = openIosInstallModal;
 window.closeIosInstallModal = closeIosInstallModal;
 window.isPWAInstalled = isPWAInstalled;
+
+// ==================== HALAMAN & DOKUMEN HTML (ADMIN CRUD / NON-ADMIN READ-ONLY) ====================
+let htmlPagesList = [];
+let activeHtmlPageId = null;
+
+function isHtmlPageAdmin() {
+  return Boolean(currentUser && (currentUser.role === 'Admin' || currentUser.role === 'Super Admin'));
+}
+
+function getStoredHtmlPages() {
+  try {
+    const raw = localStorage.getItem('ppdb_html_pages');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch (e) {
+    console.warn("Gagal membaca ppdb_html_pages:", e);
+  }
+  return [];
+}
+
+function saveStoredHtmlPages(list) {
+  try {
+    localStorage.setItem('ppdb_html_pages', JSON.stringify(list));
+  } catch (e) {
+    console.warn("Gagal menyimpan ppdb_html_pages lokal:", e);
+  }
+  if (typeof callAPI === 'function') {
+    callAPI({ action: "saveAppSetting", key: "ppdb_html_pages", val: list }).catch(err => {
+      console.warn("Gagal sinkron ppdb_html_pages ke cloud:", err.message);
+    });
+  }
+}
+
+async function loadHtmlPagesData() {
+  htmlPagesList = getStoredHtmlPages();
+  renderHtmlPagesSection();
+
+  if (typeof callAPI === 'function') {
+    try {
+      const res = await callAPI({ action: "getAppSetting", key: "ppdb_html_pages" });
+      if (Array.isArray(res)) {
+        htmlPagesList = res;
+        try { localStorage.setItem('ppdb_html_pages', JSON.stringify(htmlPagesList)); } catch (e) {}
+        renderHtmlPagesSection();
+      }
+    } catch (err) {
+      console.warn("Gagal sinkronisasi halaman HTML dari cloud:", err.message);
+    }
+  }
+}
+
+function renderHtmlPagesSection() {
+  const isAdmin = isHtmlPageAdmin();
+  const btnAdd = document.getElementById('btn-add-html-page');
+  const subtitleEl = document.getElementById('html-pages-subtitle');
+  const listEl = document.getElementById('html-pages-list');
+  if (!listEl) return;
+
+  if (btnAdd) {
+    if (isAdmin) btnAdd.classList.remove('hidden');
+    else btnAdd.classList.add('hidden');
+  }
+  if (subtitleEl) {
+    subtitleEl.textContent = isAdmin
+      ? 'Kelola (Tambah, Ubah, Hapus) file atau kode HTML untuk ditampilkan langsung di layar.'
+      : 'Mode Baca (Read-Only): Pilih halaman HTML di sebelah kiri untuk melihat isinya di layar.';
+  }
+
+  if (!htmlPagesList || htmlPagesList.length === 0) {
+    listEl.innerHTML = `<div style="padding: 16px; text-align: center; color: var(--text-muted); font-size: 0.82rem;">Belum ada halaman HTML tersimpan.</div>`;
+    activeHtmlPageId = null;
+    renderActiveHtmlPageViewer();
+    return;
+  }
+
+  if (!activeHtmlPageId || !htmlPagesList.some(p => p.id === activeHtmlPageId)) {
+    activeHtmlPageId = htmlPagesList[0].id;
+  }
+
+  listEl.innerHTML = htmlPagesList.map(page => {
+    const isActive = page.id === activeHtmlPageId;
+    return `
+      <div onclick="selectHtmlPage('${page.id}')"
+        style="padding: 10px 12px; border-radius: 10px; cursor: pointer; border: 1px solid ${isActive ? 'var(--primary-color)' : 'var(--border-color)'}; background: ${isActive ? 'rgba(22, 163, 74, 0.1)' : 'var(--surface-color)'}; transition: all 0.2s;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 6px;">
+          <div style="min-width: 0; flex: 1;">
+            <div style="font-weight: 700; font-size: 0.86rem; color: ${isActive ? 'var(--primary-color)' : 'var(--text-color)'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+              ${page.title || 'Tanpa Judul'}
+            </div>
+            ${page.desc ? `<div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${page.desc}</div>` : ''}
+          </div>
+          ${isAdmin ? `
+            <div style="display: inline-flex; gap: 4px; flex-shrink: 0;" onclick="event.stopPropagation();">
+              <button type="button" class="btn btn-sm btn-outline" onclick="openModalHtmlPage('${page.id}')"
+                style="padding: 3px 6px; font-size: 0.72rem;" title="Edit Halaman HTML">
+                <i data-lucide="edit-3" style="width: 12px; height: 12px;"></i>
+              </button>
+              <button type="button" class="btn btn-sm btn-danger" onclick="deleteHtmlPage('${page.id}')"
+                style="padding: 3px 6px; font-size: 0.72rem;" title="Hapus Halaman HTML">
+                <i data-lucide="trash-2" style="width: 12px; height: 12px;"></i>
+              </button>
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  renderActiveHtmlPageViewer();
+  if (window.lucide && typeof window.lucide.createIcons === 'function') {
+    window.lucide.createIcons();
+  }
+}
+
+function selectHtmlPage(id) {
+  activeHtmlPageId = id;
+  renderHtmlPagesSection();
+}
+
+function renderActiveHtmlPageViewer() {
+  const titleEl = document.getElementById('html-viewer-title');
+  const descEl = document.getElementById('html-viewer-desc');
+  const emptyEl = document.getElementById('html-viewer-empty');
+  const frameEl = document.getElementById('html-page-viewer-frame');
+  if (!frameEl || !emptyEl) return;
+
+  const page = htmlPagesList.find(p => p.id === activeHtmlPageId);
+  if (!page) {
+    if (titleEl) titleEl.textContent = 'Pilih Halaman HTML';
+    if (descEl) descEl.textContent = 'Konten HTML akan tampil di layar ini.';
+    emptyEl.classList.remove('hidden');
+    frameEl.classList.add('hidden');
+    frameEl.srcdoc = '';
+    return;
+  }
+
+  if (titleEl) titleEl.textContent = page.title || 'Halaman HTML';
+  if (descEl) descEl.textContent = page.desc || 'Tampilan konten HTML langsung di layar';
+  emptyEl.classList.add('hidden');
+  frameEl.classList.remove('hidden');
+  frameEl.srcdoc = page.content || '';
+}
+
+function openModalHtmlPage(editId = null) {
+  if (!isHtmlPageAdmin()) {
+    Swal.fire('Akses Ditolak', 'Hanya Admin yang dapat menambah atau mengubah halaman HTML.', 'warning');
+    return;
+  }
+  const modal = document.getElementById('modal-html-page');
+  if (!modal) return;
+
+  const modalTitle = document.getElementById('modal-html-page-title');
+  const idInput = document.getElementById('html-page-id');
+  const titleInput = document.getElementById('html-page-title-input');
+  const descInput = document.getElementById('html-page-desc-input');
+  const contentInput = document.getElementById('html-page-content-input');
+  const fileInput = document.getElementById('html-page-file-input');
+
+  if (fileInput) fileInput.value = '';
+
+  if (editId) {
+    const page = htmlPagesList.find(p => p.id === editId);
+    if (!page) return;
+    if (modalTitle) modalTitle.innerHTML = `<i data-lucide="file-code" style="width: 20px; height: 20px;"></i> Edit Halaman HTML`;
+    idInput.value = page.id;
+    titleInput.value = page.title || '';
+    descInput.value = page.desc || '';
+    contentInput.value = page.content || '';
+  } else {
+    if (modalTitle) modalTitle.innerHTML = `<i data-lucide="file-code" style="width: 20px; height: 20px;"></i> Tambah Halaman HTML`;
+    idInput.value = '';
+    titleInput.value = '';
+    descInput.value = '';
+    contentInput.value = '';
+  }
+
+  modal.classList.remove('hidden');
+  if (window.lucide && typeof window.lucide.createIcons === 'function') {
+    window.lucide.createIcons();
+  }
+}
+
+function closeModalHtmlPage() {
+  const modal = document.getElementById('modal-html-page');
+  if (modal) modal.classList.add('hidden');
+}
+
+function handleHtmlFileUpload(input) {
+  if (!input || !input.files || !input.files[0]) return;
+  const file = input.files[0];
+  const reader = new FileReader();
+  reader.onload = function(e) {
+    const contentInput = document.getElementById('html-page-content-input');
+    const titleInput = document.getElementById('html-page-title-input');
+    if (contentInput) contentInput.value = e.target.result || '';
+    if (titleInput && !titleInput.value.trim()) {
+      titleInput.value = file.name.replace(/\.(html|htm)$/i, '');
+    }
+  };
+  reader.readAsText(file);
+}
+
+function saveHtmlPageForm() {
+  if (!isHtmlPageAdmin()) return;
+
+  const id = (document.getElementById('html-page-id')?.value || '').trim();
+  const title = (document.getElementById('html-page-title-input')?.value || '').trim();
+  const desc = (document.getElementById('html-page-desc-input')?.value || '').trim();
+  const content = (document.getElementById('html-page-content-input')?.value || '').trim();
+
+  if (!title || !content) {
+    Swal.fire('Peringatan', 'Judul halaman dan kode/file HTML wajib diisi!', 'warning');
+    return;
+  }
+
+  if (id) {
+    const idx = htmlPagesList.findIndex(p => p.id === id);
+    if (idx !== -1) {
+      htmlPagesList[idx] = { ...htmlPagesList[idx], title, desc, content, updatedAt: new Date().toISOString() };
+      activeHtmlPageId = id;
+    }
+  } else {
+    const newId = 'html-' + Date.now();
+    htmlPagesList.unshift({ id: newId, title, desc, content, createdAt: new Date().toISOString() });
+    activeHtmlPageId = newId;
+  }
+
+  saveStoredHtmlPages(htmlPagesList);
+  closeModalHtmlPage();
+  renderHtmlPagesSection();
+
+  Swal.fire({
+    icon: 'success',
+    title: 'Berhasil Disimpan',
+    text: `Halaman HTML "${title}" siap ditampilkan di layar.`,
+    timer: 1600,
+    showConfirmButton: false
+  });
+}
+
+function deleteHtmlPage(id) {
+  if (!isHtmlPageAdmin()) return;
+  const page = htmlPagesList.find(p => p.id === id);
+  if (!page) return;
+
+  Swal.fire({
+    title: 'Hapus Halaman HTML?',
+    text: `Halaman "${page.title}" akan dihapus permanen.`,
+    icon: 'warning',
+    showCancelButton: true,
+    confirmButtonColor: 'var(--danger-color)',
+    cancelButtonText: 'Batal',
+    confirmButtonText: 'Ya, Hapus'
+  }).then((res) => {
+    if (res.isConfirmed) {
+      htmlPagesList = htmlPagesList.filter(p => p.id !== id);
+      if (activeHtmlPageId === id) activeHtmlPageId = htmlPagesList[0]?.id || null;
+      saveStoredHtmlPages(htmlPagesList);
+      renderHtmlPagesSection();
+    }
+  });
+}
+
+function toggleFullscreenHtmlViewer() {
+  const frameEl = document.getElementById('html-page-viewer-frame');
+  if (!frameEl || frameEl.classList.contains('hidden')) return;
+  if (frameEl.requestFullscreen) {
+    frameEl.requestFullscreen();
+  }
+}
+
+window.loadHtmlPagesData = loadHtmlPagesData;
+window.selectHtmlPage = selectHtmlPage;
+window.openModalHtmlPage = openModalHtmlPage;
+window.closeModalHtmlPage = closeModalHtmlPage;
+window.handleHtmlFileUpload = handleHtmlFileUpload;
+window.saveHtmlPageForm = saveHtmlPageForm;
+window.deleteHtmlPage = deleteHtmlPage;
+window.toggleFullscreenHtmlViewer = toggleFullscreenHtmlViewer;
 
 

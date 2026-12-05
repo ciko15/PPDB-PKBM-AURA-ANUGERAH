@@ -940,6 +940,10 @@
                   <i data-lucide="newspaper" class="menu-icon"></i>
                   <span>Informasi Kegiatan</span>
                 </li>
+                <li class="nav-item" data-target="section-html-pages" id="menu-html-pages">
+                  <i data-lucide="file-code" class="menu-icon"></i>
+                  <span>Halaman HTML</span>
+                </li>
               </ul>
             </li>
 
@@ -997,6 +1001,10 @@
                 <li class="nav-item" data-target="section-pengumuman-siswa" id="menu-pengumuman-siswa">
                   <i data-lucide="bell" class="menu-icon"></i>
                   <span>Pengumuman Akademik</span>
+                </li>
+                <li class="nav-item" data-target="section-html-pages" id="menu-siswa-html-pages">
+                  <i data-lucide="file-code" class="menu-icon"></i>
+                  <span>Halaman HTML</span>
                 </li>
               </ul>
             </li>
@@ -2462,6 +2470,60 @@
           <div id="dashboard-kegiatan-grid"
             style="display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 1.25rem;">
             <!-- Diisi dinamis oleh app.js -->
+          </div>
+        </div>
+
+        <!-- ==================== SECTION: HALAMAN & DOKUMEN HTML ==================== -->
+        <div id="section-html-pages" class="content-section card-panel hidden">
+          <div
+            style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; margin-bottom: 1.25rem;">
+            <div>
+              <h2 style="color: var(--primary-color); margin: 0; font-size: 1.4rem; display: flex; align-items: center; gap: 8px;">
+                <i data-lucide="file-code" style="width: 24px; height: 24px;"></i> Halaman & Dokumen HTML
+              </h2>
+              <p id="html-pages-subtitle" style="margin: 4px 0 0 0; font-size: 0.85rem; color: var(--text-muted);">
+                Tampilkan dan baca konten halaman HTML langsung di dalam layar aplikasi.
+              </p>
+            </div>
+            <button type="button" id="btn-add-html-page" class="btn btn-primary hidden" onclick="openModalHtmlPage()"
+              style="display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; font-weight: 600;">
+              <i data-lucide="plus" style="width: 16px; height: 16px;"></i> Tambah File HTML
+            </button>
+          </div>
+
+          <div style="display: grid; grid-template-columns: minmax(240px, 300px) 1fr; gap: 16px; align-items: start;" class="html-pages-layout">
+            <!-- Panel Kiri: Daftar File HTML -->
+            <div style="background: var(--surface-2); border: 1px solid var(--border-color); border-radius: 12px; padding: 12px;">
+              <div style="font-size: 0.8rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 10px;">
+                Daftar Halaman HTML
+              </div>
+              <div id="html-pages-list" style="display: flex; flex-direction: column; gap: 8px; max-height: 580px; overflow-y: auto;">
+                <!-- Diisi dinamis oleh app.js -->
+              </div>
+            </div>
+
+            <!-- Panel Kanan: Layar Tampil HTML -->
+            <div style="background: var(--surface-color); border: 1px solid var(--border-color); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column;">
+              <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: var(--surface-2); border-bottom: 1px solid var(--border-color); gap: 8px; flex-wrap: wrap;">
+                <div>
+                  <strong id="html-viewer-title" style="font-size: 0.95rem; color: var(--text-color);">Pilih Halaman HTML</strong>
+                  <div id="html-viewer-desc" style="font-size: 0.78rem; color: var(--text-muted);">Konten HTML akan tampil di layar ini.</div>
+                </div>
+                <div style="display: inline-flex; align-items: center; gap: 6px;">
+                  <button type="button" id="btn-fullscreen-html-page" class="btn btn-sm btn-outline" onclick="toggleFullscreenHtmlViewer()"
+                    style="display: inline-flex; align-items: center; gap: 4px; font-size: 0.78rem; padding: 4px 10px;" title="Layar Penuh">
+                    <i data-lucide="maximize-2" style="width: 14px; height: 14px;"></i> Layar Penuh
+                  </button>
+                </div>
+              </div>
+              <div id="html-viewer-empty" style="padding: 48px 20px; text-align: center; color: var(--text-muted);">
+                <i data-lucide="file-code" style="width: 40px; height: 40px; opacity: 0.4; margin-bottom: 8px;"></i>
+                <p style="margin: 0; font-size: 0.9rem;">Belum ada halaman HTML yang dipilih atau ditambahkan.</p>
+              </div>
+              <iframe id="html-page-viewer-frame" class="hidden"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                style="width: 100%; height: 600px; border: none; background: #ffffff;"></iframe>
+            </div>
           </div>
         </div>
 
@@ -6206,10 +6268,45 @@
   <script type="text/javascript" async
     src="https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit"></script>
 
+  <!-- ==================== MODAL TAMBAH / EDIT HALAMAN HTML (ADMIN) ==================== -->
+  <div id="modal-html-page" class="login-modal hidden">
+    <div class="login-modal-overlay" onclick="closeModalHtmlPage()"></div>
+    <div class="login-card modal-content" style="max-width: 680px; width: 95%; padding: 24px; position: relative;">
+      <button type="button" class="btn-close-modal" onclick="closeModalHtmlPage()">&times;</button>
+      <h3 id="modal-html-page-title" style="margin: 0 0 16px 0; color: var(--primary-color); display: flex; align-items: center; gap: 8px;">
+        <i data-lucide="file-code" style="width: 20px; height: 20px;"></i> Tambah Halaman HTML
+      </h3>
+      <form id="form-html-page" onsubmit="event.preventDefault(); saveHtmlPageForm();">
+        <input type="hidden" id="html-page-id">
+        <div class="form-group" style="margin-bottom: 12px;">
+          <label style="font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 4px;">Judul Halaman</label>
+          <input type="text" id="html-page-title-input" class="form-control" placeholder="Contoh: Panduan Penggunaan Aplikasi" required>
+        </div>
+        <div class="form-group" style="margin-bottom: 12px;">
+          <label style="font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 4px;">Keterangan Singkat (Opsional)</label>
+          <input type="text" id="html-page-desc-input" class="form-control" placeholder="Deskripsi singkat isi halaman HTML">
+        </div>
+        <div class="form-group" style="margin-bottom: 12px;">
+          <label style="font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 4px;">Upload File HTML (.html / .htm)</label>
+          <input type="file" id="html-page-file-input" accept=".html,.htm,text/html" class="form-control" onchange="handleHtmlFileUpload(this)">
+          <small style="color: var(--text-muted); font-size: 0.75rem;">Atau langsung tulis/paste kode HTML di bawah ini.</small>
+        </div>
+        <div class="form-group" style="margin-bottom: 16px;">
+          <label style="font-size: 0.85rem; font-weight: 600; display: block; margin-bottom: 4px;">Kode HTML</label>
+          <textarea id="html-page-content-input" class="form-control" rows="10" placeholder="<!DOCTYPE html><html><body><h1>Halo Dunia</h1></body></html>" required style="font-family: monospace; font-size: 0.82rem;"></textarea>
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 8px;">
+          <button type="button" class="btn btn-outline" onclick="closeModalHtmlPage()">Batal</button>
+          <button type="submit" class="btn btn-primary">Simpan Halaman HTML</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- SheetJS Library for Excel Import / Export -->
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="transkrip-assets.js"></script>
-  <script src="app.js?v=20261126_remove_sidebar_sync01"></script>
+  <script src="app.js?v=20261205_html_pages_menu01"></script>
   <script src="cbt-engine.js?v=20261125_loader_timeout_fix11"></script>
   <script src="raport-engine.js?v=20261125_pkbm_name_fix03"></script>
 </body>
