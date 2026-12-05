@@ -12741,12 +12741,36 @@ function deleteHtmlPage(id) {
 }
 
 function toggleFullscreenHtmlViewer() {
+  const containerEl = document.getElementById('html-viewer-container');
   const frameEl = document.getElementById('html-page-viewer-frame');
-  if (!frameEl || frameEl.classList.contains('hidden')) return;
-  if (frameEl.requestFullscreen) {
-    frameEl.requestFullscreen();
+  if (!containerEl || !frameEl || frameEl.classList.contains('hidden')) return;
+
+  if (document.fullscreenElement) {
+    if (document.exitFullscreen) document.exitFullscreen();
+  } else if (containerEl.requestFullscreen) {
+    containerEl.requestFullscreen();
   }
 }
+
+function updateFullscreenHtmlButton() {
+  const btn = document.getElementById('btn-fullscreen-html-page');
+  if (!btn) return;
+  const isFull = Boolean(document.fullscreenElement);
+  btn.innerHTML = isFull
+    ? '<i data-lucide="minimize-2" style="width: 14px; height: 14px;"></i> Keluar Layar Penuh'
+    : '<i data-lucide="maximize-2" style="width: 14px; height: 14px;"></i> Layar Penuh';
+  btn.setAttribute('title', isFull ? 'Kembali ke Tampilan Normal' : 'Layar Penuh');
+
+  const frameEl = document.getElementById('html-page-viewer-frame');
+  if (frameEl) {
+    frameEl.style.height = isFull ? 'calc(100vh - 58px)' : '600px';
+  }
+  if (window.lucide && typeof window.lucide.createIcons === 'function') {
+    window.lucide.createIcons();
+  }
+}
+
+document.addEventListener('fullscreenchange', updateFullscreenHtmlButton);
 
 window.loadHtmlPagesData = loadHtmlPagesData;
 window.selectHtmlPage = selectHtmlPage;
