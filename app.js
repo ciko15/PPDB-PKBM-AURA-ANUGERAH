@@ -12866,8 +12866,11 @@ function updateFullscreenHtmlButton() {
   const btn = document.getElementById('btn-fullscreen-html-page');
   if (!btn) return;
   const isFull = Boolean(document.fullscreenElement);
+  const isMobile = window.innerWidth <= 768;
   btn.innerHTML = isFull
-    ? '<i data-lucide="minimize-2" style="width: 14px; height: 14px;"></i> Keluar Layar Penuh'
+    ? (isMobile
+      ? '<i data-lucide="minimize-2" style="width: 16px; height: 16px;"></i>'
+      : '<i data-lucide="minimize-2" style="width: 14px; height: 14px;"></i> Keluar Layar Penuh')
     : '<i data-lucide="maximize-2" style="width: 14px; height: 14px;"></i> Layar Penuh';
   btn.setAttribute('title', isFull ? 'Kembali ke Tampilan Normal' : 'Layar Penuh');
 

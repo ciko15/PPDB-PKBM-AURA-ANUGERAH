@@ -2560,6 +2560,15 @@ main.main-content {
   min-height: 0 !important;
 }
 
+@media (max-width: 768px) {
+  #html-viewer-container:fullscreen #html-viewer-desc {
+    display: none !important;
+  }
+  #html-viewer-container:fullscreen #btn-fullscreen-html-page {
+    padding: 6px 8px !important;
+  }
+}
+
 .login-card-top-actions {
   display: flex;
   align-items: center;
