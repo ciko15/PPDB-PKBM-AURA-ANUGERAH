@@ -2539,9 +2539,25 @@ main.main-content {
     max-height: none !important;
   }
   #html-page-viewer-frame {
-    height: 70vh !important;
-    min-height: 420px !important;
+    height: 70vh;
+    min-height: 420px;
   }
+}
+
+#html-viewer-container:fullscreen {
+  width: 100vw !important;
+  height: 100vh !important;
+  border-radius: 0 !important;
+  border: none !important;
+  display: flex !important;
+  flex-direction: column !important;
+}
+
+#html-viewer-container:fullscreen #html-page-viewer-frame {
+  flex: 1 1 auto !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 0 !important;
 }
 
 .login-card-top-actions {
