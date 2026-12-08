@@ -12855,17 +12855,19 @@ function toggleFullscreenHtmlViewer() {
   const frameEl = document.getElementById('html-page-viewer-frame');
   if (!containerEl || !frameEl || frameEl.classList.contains('hidden')) return;
 
-  if (document.fullscreenElement) {
-    if (document.exitFullscreen) document.exitFullscreen();
-  } else if (containerEl.requestFullscreen) {
-    containerEl.requestFullscreen();
-  }
+  // Gunakan CSS pseudo-fullscreen agar membuka file picker PC tidak menutup layar penuh
+  containerEl.classList.toggle('is-pseudo-fullscreen');
+  updateFullscreenHtmlButton();
 }
 
 function updateFullscreenHtmlButton() {
   const btn = document.getElementById('btn-fullscreen-html-page');
+  const containerEl = document.getElementById('html-viewer-container');
   if (!btn) return;
-  const isFull = Boolean(document.fullscreenElement);
+  const isFull = Boolean(
+    document.fullscreenElement ||
+    (containerEl && containerEl.classList.contains('is-pseudo-fullscreen'))
+  );
   const isMobile = window.innerWidth <= 768;
   btn.innerHTML = isFull
     ? (isMobile
