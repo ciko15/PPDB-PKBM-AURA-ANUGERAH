@@ -12546,14 +12546,18 @@ async function saveSingleHtmlPageToCloud(page) {
   if (typeof callAPI !== 'function' || !page || !page.id) return;
   const content = String(page.content || '');
   const totalChunks = Math.max(1, Math.ceil(content.length / HTML_PAGES_CHUNK_SIZE));
+  const chunkPromises = [];
   for (let i = 0; i < totalChunks; i++) {
     const chunk = content.slice(i * HTML_PAGES_CHUNK_SIZE, (i + 1) * HTML_PAGES_CHUNK_SIZE);
-    await callAPI({
-      action: "saveAppSetting",
-      key: `ppdb_html_page_${page.id}_p${i}`,
-      val: { c: chunk }
-    });
+    chunkPromises.push(
+      callAPI({
+        action: "saveAppSetting",
+        key: `ppdb_html_page_${page.id}_p${i}`,
+        val: { c: chunk }
+      })
+    );
   }
+  await Promise.all(chunkPromises);
   await callAPI({
     action: "saveAppSetting",
     key: `ppdb_html_page_${page.id}_meta`,
@@ -12735,22 +12739,17 @@ async function selectHtmlPage(id) {
   renderHtmlPagesSection();
 
   const page = htmlPagesList.find(p => p.id === id);
-  if (page && !page.content) {
+  if (page && !page.content && typeof loadSingleHtmlPageFromCloud === 'function') {
     const descEl = document.getElementById('html-viewer-desc');
-    if (descEl) descEl.textContent = 'Memuat konten halaman HTML dari server...';
-    try {
-      const res = await fetch(`/api/html-pages/${encodeURIComponent(id)}`);
-      if (res.ok) {
-        const data = await parseJsonSafe(res);
-        if (data.page && data.page.content) {
-          page.content = data.page.content;
-          page.synced = true;
-          saveLocalHtmlPages(htmlPagesList);
-          renderActiveHtmlPageViewer();
-          return;
-        }
-      }
-    } catch (e) {}
+    if (descEl) descEl.textContent = 'Memuat konten halaman HTML dari cloud...';
+    const loaded = await loadSingleHtmlPageFromCloud(page);
+    if (loaded && loaded.content) {
+      page.content = loaded.content;
+      page.synced = true;
+      saveLocalHtmlPages(htmlPagesList);
+      renderActiveHtmlPageViewer();
+      return;
+    }
     if (descEl) descEl.textContent = 'Konten belum tersinkron di cloud. Klik Edit lalu Simpan atau Sinkronkan Ulang.';
   }
 }
