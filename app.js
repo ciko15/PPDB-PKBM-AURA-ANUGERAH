@@ -12981,6 +12981,19 @@ async function openPublicHtmlPageById(id) {
       content = cloudPage.content;
     }
   }
+  if (!content && typeof callAPI === 'function') {
+    try {
+      let legacyCloud = await callAPI({ action: "getAppSetting", key: "ppdb_html_pages" });
+      if (legacyCloud && legacyCloud.val !== undefined) legacyCloud = legacyCloud.val;
+      if (typeof legacyCloud === 'string') {
+        try { legacyCloud = JSON.parse(legacyCloud); } catch (e) {}
+      }
+      if (Array.isArray(legacyCloud)) {
+        const match = legacyCloud.find(p => p.id === id);
+        if (match && match.content) content = match.content;
+      }
+    } catch (e) {}
+  }
   if (!content) {
     const localPages = getStoredHtmlPages();
     const localMatch = localPages.find(p => p.id === id);
