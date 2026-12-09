@@ -12935,13 +12935,20 @@ function deleteHtmlPage(id) {
     confirmButtonText: 'Ya, Hapus'
   }).then(async (res) => {
     if (res.isConfirmed) {
-      try {
-        await fetch(`/api/html-pages/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      } catch (e) {}
       htmlPagesList = htmlPagesList.filter(p => p.id !== id);
       if (activeHtmlPageId === id) activeHtmlPageId = htmlPagesList[0]?.id || null;
       saveLocalHtmlPages(htmlPagesList);
       renderHtmlPagesSection();
+      if (typeof callAPI === 'function') {
+        const indexList = htmlPagesList.map(p => ({
+          id: p.id,
+          title: p.title,
+          desc: p.desc || '',
+          createdAt: p.createdAt || '',
+          updatedAt: p.updatedAt || ''
+        }));
+        callAPI({ action: "saveAppSetting", key: "ppdb_html_pages_index", val: indexList }).catch(() => {});
+      }
     }
   });
 }
