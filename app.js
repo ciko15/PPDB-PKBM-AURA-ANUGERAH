@@ -12883,36 +12883,29 @@ async function saveHtmlPageForm() {
 
   saveLocalHtmlPages(htmlPagesList);
 
-  if (typeof showLoader === 'function') showLoader('Menyimpan halaman HTML ke cloud...');
+  if (typeof showLoader === 'function') showLoader('Menyimpan halaman HTML ke Google Sheets...');
   try {
-    const res = await fetch('/api/html-pages', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id: savedPage.id,
-        title: savedPage.title,
-        description: savedPage.desc || '',
-        content: savedPage.content,
-        is_public: Boolean(savedPage.is_public),
-        share_token: savedPage.share_token || generateShareToken(24)
-      })
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
-    }
-    if (data.page) {
-      savedPage.synced = true;
-      savedPage.share_token = data.page.share_token;
-      savedPage.is_public = data.page.is_public;
-      saveLocalHtmlPages(htmlPagesList);
+    if (typeof callAPI === 'function') {
+      const indexList = htmlPagesList.map(p => ({
+        id: p.id,
+        title: p.title,
+        desc: p.desc || '',
+        createdAt: p.createdAt || '',
+        updatedAt: p.updatedAt || ''
+      }));
+      await callAPI({ action: "saveAppSetting", key: "ppdb_html_pages_index", val: indexList });
+      if (savedPage) {
+        await saveSingleHtmlPageToCloud(savedPage);
+        savedPage.synced = true;
+        saveLocalHtmlPages(htmlPagesList);
+      }
     }
     closeModalHtmlPage();
     renderHtmlPagesSection();
     Swal.fire({
       icon: 'success',
       title: 'Tersinkron ke Cloud',
-      text: `Halaman HTML "${title}" berhasil disimpan dan tersinkron.`,
+      text: `Halaman HTML "${title}" berhasil disimpan.`,
       timer: 1600,
       showConfirmButton: false
     });
@@ -12921,7 +12914,7 @@ async function saveHtmlPageForm() {
     Swal.fire({
       icon: 'error',
       title: 'Gagal Sinkron ke Cloud',
-      text: `Data tersimpan di browser lokal, namun gagal ke server: ${err.message}`
+      text: `Data tersimpan di browser lokal, namun gagal ke cloud: ${err.message}`
     });
   } finally {
     if (typeof hideLoader === 'function') hideLoader();
