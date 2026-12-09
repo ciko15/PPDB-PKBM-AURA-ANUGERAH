@@ -13085,6 +13085,7 @@ async function openPublicHtmlPageById(id) {
   if (!viewer || !frame) return;
 
   viewer.classList.remove('hidden');
+  frame.srcdoc = `<div style="display:flex;align-items:center;justify-content:center;height:100vh;font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;">Memuat halaman HTML...</div>`;
 
   let content = '';
   if (typeof loadSingleHtmlPageFromCloud === 'function') {
