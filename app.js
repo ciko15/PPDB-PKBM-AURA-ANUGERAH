@@ -13042,7 +13042,7 @@ async function revokeActiveHtmlPageAccess() {
 function shareHtmlPageLink(id) {
   const page = htmlPagesList.find(p => p.id === id);
   if (!page) return;
-  const shareUrl = `${window.location.origin}/html/${encodeURIComponent(page.id)}`;
+  const shareUrl = `${window.location.origin}/?html=${encodeURIComponent(page.id)}`;
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(shareUrl).then(() => {
       Swal.fire({
