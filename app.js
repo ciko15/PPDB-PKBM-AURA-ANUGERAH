@@ -12793,7 +12793,7 @@ function handleHtmlFileUpload(input) {
   reader.readAsText(file);
 }
 
-function saveHtmlPageForm() {
+async function saveHtmlPageForm() {
   if (!isHtmlPageAdmin()) return;
 
   const id = (document.getElementById('html-page-id')?.value || '').trim();
@@ -12806,29 +12806,56 @@ function saveHtmlPageForm() {
     return;
   }
 
+  const nowIso = new Date().toISOString();
   let savedPage = null;
   if (id) {
     const idx = htmlPagesList.findIndex(p => p.id === id);
     if (idx !== -1) {
-      savedPage = { ...htmlPagesList[idx], title, desc, content, updatedAt: new Date().toISOString() };
+      savedPage = { ...htmlPagesList[idx], title, desc, content, updatedAt: nowIso };
       htmlPagesList[idx] = savedPage;
       activeHtmlPageId = id;
     }
   } else {
     const newId = 'html-' + Date.now();
-    savedPage = { id: newId, title, desc, content, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    savedPage = { id: newId, title, desc, content, createdAt: nowIso, updatedAt: nowIso };
     htmlPagesList.unshift(savedPage);
     activeHtmlPageId = newId;
   }
 
-  saveStoredHtmlPages(htmlPagesList, savedPage);
+  try {
+    localStorage.setItem('ppdb_html_pages', JSON.stringify(htmlPagesList));
+  } catch (e) {
+    console.warn("Gagal menyimpan ppdb_html_pages lokal:", e);
+  }
+
+  if (typeof showLoader === 'function') showLoader('Menyimpan & menyinkronkan halaman HTML ke cloud...');
+  try {
+    if (typeof callAPI === 'function') {
+      const indexList = htmlPagesList.map(p => ({
+        id: p.id,
+        title: p.title,
+        desc: p.desc || '',
+        createdAt: p.createdAt || '',
+        updatedAt: p.updatedAt || ''
+      }));
+      await callAPI({ action: "saveAppSetting", key: "ppdb_html_pages_index", val: indexList });
+      if (savedPage) {
+        await saveSingleHtmlPageToCloud(savedPage);
+      }
+    }
+  } catch (err) {
+    console.warn("Gagal sinkron penuh ke cloud:", err.message);
+  } finally {
+    if (typeof hideLoader === 'function') hideLoader();
+  }
+
   closeModalHtmlPage();
   renderHtmlPagesSection();
 
   Swal.fire({
     icon: 'success',
     title: 'Berhasil Disimpan',
-    text: `Halaman HTML "${title}" siap ditampilkan di layar.`,
+    text: `Halaman HTML "${title}" telah diperbarui & disinkronkan.`,
     timer: 1600,
     showConfirmButton: false
   });
@@ -12943,14 +12970,17 @@ async function openPublicHtmlPageById(id) {
   if (loader) loader.style.display = 'flex';
 
   let content = '';
-  const localPages = getStoredHtmlPages();
-  const localMatch = localPages.find(p => p.id === id);
-  if (localMatch && localMatch.content) {
-    content = localMatch.content;
-  } else if (typeof loadSingleHtmlPageFromCloud === 'function') {
+  if (typeof loadSingleHtmlPageFromCloud === 'function') {
     const cloudPage = await loadSingleHtmlPageFromCloud({ id });
     if (cloudPage && cloudPage.content) {
       content = cloudPage.content;
+    }
+  }
+  if (!content) {
+    const localPages = getStoredHtmlPages();
+    const localMatch = localPages.find(p => p.id === id);
+    if (localMatch && localMatch.content) {
+      content = localMatch.content;
     }
   }
 
