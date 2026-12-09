@@ -1221,6 +1221,13 @@ function bukaModalLoginPortal() {
 window.bukaModalLoginPortal = bukaModalLoginPortal;
 
 function handleClientRouting() {
+  const urlParams = new URLSearchParams(window.location.search);
+  const publicHtmlId = urlParams.get('html');
+  if (publicHtmlId) {
+    openPublicHtmlPageById(publicHtmlId);
+    return;
+  }
+
   const path = window.location.pathname.toLowerCase();
   const session = localStorage.getItem('ppdb_session');
   loadCaptchaSetting();
@@ -12887,6 +12894,74 @@ function updateFullscreenHtmlButton() {
 
 document.addEventListener('fullscreenchange', updateFullscreenHtmlButton);
 
+function shareHtmlPageLink(id) {
+  if (!id) return;
+  const shareUrl = `${window.location.origin}/?html=${encodeURIComponent(id)}`;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(shareUrl).then(() => {
+      Swal.fire({
+        icon: 'success',
+        title: 'Link Siap Dibagikan!',
+        html: `<div style="font-size:0.85rem; margin-bottom:8px;">Siapa saja bisa membuka halaman ini layar penuh tanpa login:</div><input type="text" value="${shareUrl}" readonly onclick="this.select()" style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:8px; font-size:0.8rem; text-align:center;">`,
+        confirmButtonText: 'Tutup'
+      });
+    }).catch(() => {
+      Swal.fire({
+        icon: 'info',
+        title: 'Link Share Publik',
+        html: `<input type="text" value="${shareUrl}" readonly onclick="this.select()" style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:8px; font-size:0.8rem; text-align:center;">`
+      });
+    });
+  } else {
+    Swal.fire({
+      icon: 'info',
+      title: 'Link Share Publik',
+      html: `<input type="text" value="${shareUrl}" readonly onclick="this.select()" style="width:100%; padding:8px; border:1px solid #cbd5e1; border-radius:8px; font-size:0.8rem; text-align:center;">`
+    });
+  }
+}
+
+function shareActiveHtmlPageLink() {
+  if (!activeHtmlPageId) {
+    Swal.fire('Info', 'Pilih halaman HTML terlebih dahulu.', 'info');
+    return;
+  }
+  shareHtmlPageLink(activeHtmlPageId);
+}
+
+async function openPublicHtmlPageById(id) {
+  if (typeof pageLanding !== 'undefined' && pageLanding) pageLanding.classList.add('hidden');
+  if (typeof pageDashboard !== 'undefined' && pageDashboard) pageDashboard.classList.add('hidden');
+  if (typeof modalLogin !== 'undefined' && modalLogin) modalLogin.classList.add('hidden');
+
+  const viewer = document.getElementById('public-html-viewer');
+  const frame = document.getElementById('public-html-viewer-frame');
+  const loader = document.getElementById('public-html-loader');
+  if (!viewer || !frame) return;
+
+  viewer.classList.remove('hidden');
+  if (loader) loader.style.display = 'flex';
+
+  let content = '';
+  const localPages = getStoredHtmlPages();
+  const localMatch = localPages.find(p => p.id === id);
+  if (localMatch && localMatch.content) {
+    content = localMatch.content;
+  } else if (typeof loadSingleHtmlPageFromCloud === 'function') {
+    const cloudPage = await loadSingleHtmlPageFromCloud({ id });
+    if (cloudPage && cloudPage.content) {
+      content = cloudPage.content;
+    }
+  }
+
+  if (content) {
+    frame.srcdoc = content;
+    if (loader) loader.style.display = 'none';
+  } else if (loader) {
+    loader.innerHTML = '<div style="text-align:center; padding:20px;">Halaman HTML tidak ditemukan atau belum tersinkron di cloud.</div>';
+  }
+}
+
 window.loadHtmlPagesData = loadHtmlPagesData;
 window.selectHtmlPage = selectHtmlPage;
 window.openModalHtmlPage = openModalHtmlPage;
@@ -12895,5 +12970,8 @@ window.handleHtmlFileUpload = handleHtmlFileUpload;
 window.saveHtmlPageForm = saveHtmlPageForm;
 window.deleteHtmlPage = deleteHtmlPage;
 window.toggleFullscreenHtmlViewer = toggleFullscreenHtmlViewer;
+window.shareHtmlPageLink = shareHtmlPageLink;
+window.shareActiveHtmlPageLink = shareActiveHtmlPageLink;
+window.openPublicHtmlPageById = openPublicHtmlPageById;
 
 
