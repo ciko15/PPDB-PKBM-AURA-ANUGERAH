@@ -12491,7 +12491,20 @@ function isHtmlPageAdmin() {
   return Boolean(currentUser && currentUser.role === 'Super Admin');
 }
 
-const HTML_PAGES_CHUNK_SIZE = 40000;
+function generateShareToken(length = 24) {
+  const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const arr = new Uint8Array(length);
+  if (window.crypto && window.crypto.getRandomValues) {
+    window.crypto.getRandomValues(arr);
+  } else {
+    for (let i = 0; i < length; i++) arr[i] = Math.floor(Math.random() * 256);
+  }
+  let token = '';
+  for (let i = 0; i < length; i++) {
+    token += chars[arr[i] % chars.length];
+  }
+  return token;
+}
 
 function getStoredHtmlPages() {
   try {
@@ -12506,70 +12519,11 @@ function getStoredHtmlPages() {
   return [];
 }
 
-async function saveSingleHtmlPageToCloud(page) {
-  if (typeof callAPI !== 'function' || !page || !page.id) return;
-  const content = String(page.content || '');
-  const totalChunks = Math.max(1, Math.ceil(content.length / HTML_PAGES_CHUNK_SIZE));
-  for (let i = 0; i < totalChunks; i++) {
-    const chunk = content.slice(i * HTML_PAGES_CHUNK_SIZE, (i + 1) * HTML_PAGES_CHUNK_SIZE);
-    await callAPI({
-      action: "saveAppSetting",
-      key: `ppdb_html_page_${page.id}_p${i}`,
-      val: { c: chunk }
-    });
-  }
-  await callAPI({
-    action: "saveAppSetting",
-    key: `ppdb_html_page_${page.id}_meta`,
-    val: { id: page.id, totalChunks }
-  });
-}
-
-async function loadSingleHtmlPageFromCloud(metaItem) {
-  if (typeof callAPI !== 'function' || !metaItem || !metaItem.id) return null;
-  try {
-    let meta = await callAPI({ action: "getAppSetting", key: `ppdb_html_page_${metaItem.id}_meta` });
-    if (meta && meta.val !== undefined) meta = meta.val;
-    if (typeof meta === 'string') {
-      try { meta = JSON.parse(meta); } catch (e) {}
-    }
-    const totalChunks = (meta && typeof meta.totalChunks === 'number' && meta.totalChunks > 0) ? meta.totalChunks : 1;
-    let fullContent = '';
-    for (let i = 0; i < totalChunks; i++) {
-      let part = await callAPI({ action: "getAppSetting", key: `ppdb_html_page_${metaItem.id}_p${i}` });
-      if (part && typeof part === 'object' && part.val !== undefined) part = part.val;
-      if (part && typeof part === 'object' && typeof part.c === 'string') part = part.c;
-      if (typeof part === 'string') fullContent += part;
-    }
-    return { ...metaItem, content: fullContent };
-  } catch (e) {
-    console.warn(`Gagal memuat konten cloud untuk ${metaItem.id}:`, e.message);
-    return null;
-  }
-}
-
-function saveStoredHtmlPages(list, changedPage = null) {
+function saveLocalHtmlPages(list) {
   try {
     localStorage.setItem('ppdb_html_pages', JSON.stringify(list));
   } catch (e) {
     console.warn("Gagal menyimpan ppdb_html_pages lokal:", e);
-  }
-  if (typeof callAPI === 'function') {
-    const indexList = list.map(p => ({
-      id: p.id,
-      title: p.title,
-      desc: p.desc || '',
-      createdAt: p.createdAt || '',
-      updatedAt: p.updatedAt || ''
-    }));
-    callAPI({ action: "saveAppSetting", key: "ppdb_html_pages_index", val: indexList }).catch(err => {
-      console.warn("Gagal sinkron index ppdb_html_pages ke cloud:", err.message);
-    });
-    if (changedPage) {
-      saveSingleHtmlPageToCloud(changedPage).catch(err => {
-        console.warn("Gagal sinkron konten halaman HTML ke cloud:", err.message);
-      });
-    }
   }
 }
 
@@ -12577,77 +12531,104 @@ async function loadHtmlPagesData() {
   htmlPagesList = getStoredHtmlPages();
   renderHtmlPagesSection();
 
-  if (typeof callAPI === 'function') {
-    try {
-      const cloudIndex = await callAPI({ action: "getAppSetting", key: "ppdb_html_pages_index" });
-      if (Array.isArray(cloudIndex) && cloudIndex.length > 0) {
+  try {
+    const res = await fetch('/api/html-pages');
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.pages)) {
         const localMap = new Map(htmlPagesList.map(p => [p.id, p]));
-        const merged = [];
-        for (const metaItem of cloudIndex) {
-          const localItem = localMap.get(metaItem.id);
-          if (localItem && localItem.content && localItem.updatedAt === metaItem.updatedAt) {
-            merged.push(localItem);
-          } else {
-            const loaded = await loadSingleHtmlPageFromCloud(metaItem);
-            if (loaded && loaded.content) {
-              merged.push(loaded);
-            } else if (localItem && localItem.content) {
-              merged.push(localItem);
-              saveSingleHtmlPageToCloud(localItem).catch(() => {});
-            } else {
-              merged.push({ ...metaItem, content: '' });
-            }
-          }
-        }
-        // Pertahankan item lokal yang belum sempat tersinkron ke cloud & upload otomatis
+        const merged = data.pages.map(cloudItem => {
+          const localItem = localMap.get(cloudItem.id);
+          return {
+            ...cloudItem,
+            desc: cloudItem.description || '',
+            content: (localItem && localItem.content) ? localItem.content : '',
+            synced: true
+          };
+        });
         for (const localItem of htmlPagesList) {
           if (!merged.some(m => m.id === localItem.id)) {
-            merged.push(localItem);
-            if (localItem.content) {
-              saveSingleHtmlPageToCloud(localItem).catch(() => {});
-            }
+            merged.push({ ...localItem, synced: false });
           }
         }
         htmlPagesList = merged;
-        try { localStorage.setItem('ppdb_html_pages', JSON.stringify(htmlPagesList)); } catch (e) {}
+        saveLocalHtmlPages(htmlPagesList);
         renderHtmlPagesSection();
-      } else {
-        // Fallback: cek key lama ppdb_html_pages di cloud jika index baru belum ada
-        const legacyCloud = await callAPI({ action: "getAppSetting", key: "ppdb_html_pages" });
-        if (Array.isArray(legacyCloud) && legacyCloud.length > 0) {
-          const localMap = new Map(htmlPagesList.map(p => [p.id, p]));
-          for (const item of legacyCloud) {
-            if (!localMap.has(item.id)) localMap.set(item.id, item);
-          }
-          htmlPagesList = Array.from(localMap.values());
-          try { localStorage.setItem('ppdb_html_pages', JSON.stringify(htmlPagesList)); } catch (e) {}
-          renderHtmlPagesSection();
-          // Migrasi ke format chunked per-item agar sinkron di semua perangkat
-          for (const p of htmlPagesList) {
-            saveStoredHtmlPages(htmlPagesList, p);
-          }
-        }
       }
-    } catch (err) {
-      console.warn("Gagal sinkronisasi halaman HTML dari cloud:", err.message);
     }
+  } catch (err) {
+    console.warn("Gagal memuat daftar halaman HTML dari server:", err.message);
+  }
+}
+
+async function syncLocalHtmlPagesToCloud() {
+  if (!isHtmlPageAdmin()) return;
+  const unsynced = htmlPagesList.filter(p => !p.synced && p.content);
+  const targets = unsynced.length > 0 ? unsynced : htmlPagesList.filter(p => p.content);
+  if (targets.length === 0) {
+    Swal.fire('Info', 'Tidak ada data lokal yang perlu disinkronkan.', 'info');
+    return;
+  }
+
+  if (typeof showLoader === 'function') showLoader(`Menyinkronkan ${targets.length} halaman ke cloud...`);
+  let successCount = 0;
+  let lastErr = '';
+  try {
+    for (const p of targets) {
+      const res = await fetch('/api/html-pages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: p.id,
+          title: p.title,
+          description: p.desc || p.description || '',
+          content: p.content,
+          is_public: Boolean(p.is_public),
+          share_token: p.share_token || generateShareToken(24)
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.page) {
+        p.synced = true;
+        p.share_token = data.page.share_token;
+        p.is_public = data.page.is_public;
+        successCount++;
+      } else {
+        lastErr = data.error || 'Gagal menyimpan ke server';
+      }
+    }
+    saveLocalHtmlPages(htmlPagesList);
+    renderHtmlPagesSection();
+    if (successCount === targets.length) {
+      Swal.fire('Tersinkron', `${successCount} halaman HTML berhasil disinkronkan ke cloud.`, 'success');
+    } else {
+      Swal.fire('Sebagian Gagal', `${successCount}/${targets.length} tersinkron. Error: ${lastErr}`, 'warning');
+    }
+  } catch (err) {
+    Swal.fire('Gagal Sinkron', err.message || 'Tidak dapat terhubung ke server.', 'error');
+  } finally {
+    if (typeof hideLoader === 'function') hideLoader();
   }
 }
 
 function renderHtmlPagesSection() {
   const isAdmin = isHtmlPageAdmin();
   const btnAdd = document.getElementById('btn-add-html-page');
+  const btnSync = document.getElementById('btn-sync-html-pages');
+  const lblPublic = document.getElementById('lbl-toggle-public-html');
+  const btnRevoke = document.getElementById('btn-revoke-html-page');
   const subtitleEl = document.getElementById('html-pages-subtitle');
   const listEl = document.getElementById('html-pages-list');
   if (!listEl) return;
 
-  if (btnAdd) {
-    if (isAdmin) btnAdd.classList.remove('hidden');
-    else btnAdd.classList.add('hidden');
-  }
+  if (btnAdd) btnAdd.classList.toggle('hidden', !isAdmin);
+  if (btnSync) btnSync.classList.toggle('hidden', !isAdmin);
+  if (lblPublic) lblPublic.classList.toggle('hidden', !isAdmin);
+  if (btnRevoke) btnRevoke.classList.toggle('hidden', !isAdmin);
+
   if (subtitleEl) {
     subtitleEl.textContent = isAdmin
-      ? 'Kelola (Tambah, Ubah, Hapus) file atau kode HTML untuk ditampilkan langsung di layar.'
+      ? 'Kelola (Tambah, Ubah, Hapus) file HTML, atur akses publik, dan sinkronkan ke cloud.'
       : 'Mode Baca (Read-Only): Pilih halaman HTML di sebelah kiri untuk melihat isinya di layar.';
   }
 
@@ -12664,6 +12645,12 @@ function renderHtmlPagesSection() {
 
   listEl.innerHTML = htmlPagesList.map(page => {
     const isActive = page.id === activeHtmlPageId;
+    const syncBadge = page.synced
+      ? `<span style="font-size:0.65rem; padding:1px 6px; border-radius:999px; background:rgba(16,185,129,0.15); color:#059669; font-weight:700;">Tersinkron</span>`
+      : `<span style="font-size:0.65rem; padding:1px 6px; border-radius:999px; background:rgba(245,158,11,0.15); color:#d97706; font-weight:700;">Lokal</span>`;
+    const publicBadge = page.is_public
+      ? `<span style="font-size:0.65rem; padding:1px 6px; border-radius:999px; background:rgba(2,132,199,0.15); color:#0284c7; font-weight:700;">Publik</span>`
+      : '';
     return `
       <div onclick="selectHtmlPage('${page.id}')"
         style="padding: 10px 12px; border-radius: 10px; cursor: pointer; border: 1px solid ${isActive ? 'var(--primary-color)' : 'var(--border-color)'}; background: ${isActive ? 'rgba(22, 163, 74, 0.1)' : 'var(--surface-color)'}; transition: all 0.2s;">
@@ -12672,7 +12659,8 @@ function renderHtmlPagesSection() {
             <div style="font-weight: 700; font-size: 0.86rem; color: ${isActive ? 'var(--primary-color)' : 'var(--text-color)'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
               ${page.title || 'Tanpa Judul'}
             </div>
-            ${page.desc ? `<div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${page.desc}</div>` : ''}
+            <div style="display:flex; gap:4px; flex-wrap:wrap; margin-top:4px;">${syncBadge}${publicBadge}</div>
+            ${page.desc ? `<div style="font-size: 0.74rem; color: var(--text-muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${page.desc}</div>` : ''}
           </div>
           ${isAdmin ? `
             <div style="display: inline-flex; gap: 4px; flex-shrink: 0;" onclick="event.stopPropagation();">
@@ -12702,17 +12690,23 @@ async function selectHtmlPage(id) {
   renderHtmlPagesSection();
 
   const page = htmlPagesList.find(p => p.id === id);
-  if (page && !page.content && typeof loadSingleHtmlPageFromCloud === 'function') {
+  if (page && !page.content) {
     const descEl = document.getElementById('html-viewer-desc');
-    if (descEl) descEl.textContent = 'Memuat konten halaman HTML dari cloud...';
-    const loaded = await loadSingleHtmlPageFromCloud(page);
-    if (loaded && loaded.content) {
-      page.content = loaded.content;
-      try { localStorage.setItem('ppdb_html_pages', JSON.stringify(htmlPagesList)); } catch (e) {}
-      renderActiveHtmlPageViewer();
-    } else if (descEl) {
-      descEl.textContent = 'Konten belum tersinkron di cloud. Buka/simpan ulang dari akun Super Admin.';
-    }
+    if (descEl) descEl.textContent = 'Memuat konten halaman HTML dari server...';
+    try {
+      const res = await fetch(`/api/html-pages/${encodeURIComponent(id)}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.page && data.page.content) {
+          page.content = data.page.content;
+          page.synced = true;
+          saveLocalHtmlPages(htmlPagesList);
+          renderActiveHtmlPageViewer();
+          return;
+        }
+      }
+    } catch (e) {}
+    if (descEl) descEl.textContent = 'Konten belum tersinkron di cloud. Klik Edit lalu Simpan atau Sinkronkan Ulang.';
   }
 }
 
@@ -12721,12 +12715,14 @@ function renderActiveHtmlPageViewer() {
   const descEl = document.getElementById('html-viewer-desc');
   const emptyEl = document.getElementById('html-viewer-empty');
   const frameEl = document.getElementById('html-page-viewer-frame');
+  const chkPublic = document.getElementById('chk-public-html-page');
   if (!frameEl || !emptyEl) return;
 
   const page = htmlPagesList.find(p => p.id === activeHtmlPageId);
   if (!page) {
     if (titleEl) titleEl.textContent = 'Pilih Halaman HTML';
     if (descEl) descEl.textContent = 'Konten HTML akan tampil di layar ini.';
+    if (chkPublic) chkPublic.checked = false;
     emptyEl.classList.remove('hidden');
     frameEl.classList.add('hidden');
     frameEl.srcdoc = '';
@@ -12735,6 +12731,7 @@ function renderActiveHtmlPageViewer() {
 
   if (titleEl) titleEl.textContent = page.title || 'Halaman HTML';
   if (descEl) descEl.textContent = page.desc || 'Tampilan konten HTML langsung di layar';
+  if (chkPublic) chkPublic.checked = Boolean(page.is_public);
   emptyEl.classList.add('hidden');
   frameEl.classList.remove('hidden');
   frameEl.srcdoc = page.content || '';
@@ -12817,54 +12814,73 @@ async function saveHtmlPageForm() {
   if (id) {
     const idx = htmlPagesList.findIndex(p => p.id === id);
     if (idx !== -1) {
-      savedPage = { ...htmlPagesList[idx], title, desc, content, updatedAt: nowIso };
+      savedPage = { ...htmlPagesList[idx], title, desc, description: desc, content, updatedAt: nowIso };
       htmlPagesList[idx] = savedPage;
       activeHtmlPageId = id;
     }
   } else {
     const newId = 'html-' + Date.now();
-    savedPage = { id: newId, title, desc, content, createdAt: nowIso, updatedAt: nowIso };
+    savedPage = {
+      id: newId,
+      title,
+      desc,
+      description: desc,
+      content,
+      is_public: false,
+      share_token: generateShareToken(24),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      synced: false
+    };
     htmlPagesList.unshift(savedPage);
     activeHtmlPageId = newId;
   }
 
-  try {
-    localStorage.setItem('ppdb_html_pages', JSON.stringify(htmlPagesList));
-  } catch (e) {
-    console.warn("Gagal menyimpan ppdb_html_pages lokal:", e);
-  }
+  saveLocalHtmlPages(htmlPagesList);
 
-  if (typeof showLoader === 'function') showLoader('Menyimpan & menyinkronkan halaman HTML ke cloud...');
+  if (typeof showLoader === 'function') showLoader('Menyimpan halaman HTML ke cloud...');
   try {
-    if (typeof callAPI === 'function') {
-      const indexList = htmlPagesList.map(p => ({
-        id: p.id,
-        title: p.title,
-        desc: p.desc || '',
-        createdAt: p.createdAt || '',
-        updatedAt: p.updatedAt || ''
-      }));
-      await callAPI({ action: "saveAppSetting", key: "ppdb_html_pages_index", val: indexList });
-      if (savedPage) {
-        await saveSingleHtmlPageToCloud(savedPage);
-      }
+    const res = await fetch('/api/html-pages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: savedPage.id,
+        title: savedPage.title,
+        description: savedPage.desc || '',
+        content: savedPage.content,
+        is_public: Boolean(savedPage.is_public),
+        share_token: savedPage.share_token || generateShareToken(24)
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
     }
+    if (data.page) {
+      savedPage.synced = true;
+      savedPage.share_token = data.page.share_token;
+      savedPage.is_public = data.page.is_public;
+      saveLocalHtmlPages(htmlPagesList);
+    }
+    closeModalHtmlPage();
+    renderHtmlPagesSection();
+    Swal.fire({
+      icon: 'success',
+      title: 'Tersinkron ke Cloud',
+      text: `Halaman HTML "${title}" berhasil disimpan dan tersinkron.`,
+      timer: 1600,
+      showConfirmButton: false
+    });
   } catch (err) {
-    console.warn("Gagal sinkron penuh ke cloud:", err.message);
+    renderHtmlPagesSection();
+    Swal.fire({
+      icon: 'error',
+      title: 'Gagal Sinkron ke Cloud',
+      text: `Data tersimpan di browser lokal, namun gagal ke server: ${err.message}`
+    });
   } finally {
     if (typeof hideLoader === 'function') hideLoader();
   }
-
-  closeModalHtmlPage();
-  renderHtmlPagesSection();
-
-  Swal.fire({
-    icon: 'success',
-    title: 'Berhasil Disimpan',
-    text: `Halaman HTML "${title}" telah diperbarui & disinkronkan.`,
-    timer: 1600,
-    showConfirmButton: false
-  });
 }
 
 function deleteHtmlPage(id) {
@@ -12880,11 +12896,14 @@ function deleteHtmlPage(id) {
     confirmButtonColor: 'var(--danger-color)',
     cancelButtonText: 'Batal',
     confirmButtonText: 'Ya, Hapus'
-  }).then((res) => {
+  }).then(async (res) => {
     if (res.isConfirmed) {
+      try {
+        await fetch(`/api/html-pages/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      } catch (e) {}
       htmlPagesList = htmlPagesList.filter(p => p.id !== id);
       if (activeHtmlPageId === id) activeHtmlPageId = htmlPagesList[0]?.id || null;
-      saveStoredHtmlPages(htmlPagesList);
+      saveLocalHtmlPages(htmlPagesList);
       renderHtmlPagesSection();
     }
   });
@@ -12927,9 +12946,63 @@ function updateFullscreenHtmlButton() {
 
 document.addEventListener('fullscreenchange', updateFullscreenHtmlButton);
 
+async function toggleActiveHtmlPagePublic(isPublic) {
+  if (!isHtmlPageAdmin() || !activeHtmlPageId) return;
+  const page = htmlPagesList.find(p => p.id === activeHtmlPageId);
+  if (!page) return;
+
+  try {
+    const res = await fetch(`/api/html-pages/${encodeURIComponent(page.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_public: Boolean(isPublic) })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Gagal mengubah status publik');
+    page.is_public = Boolean(isPublic);
+    if (data.page && data.page.share_token) page.share_token = data.page.share_token;
+    saveLocalHtmlPages(htmlPagesList);
+    renderHtmlPagesSection();
+  } catch (err) {
+    Swal.fire('Gagal', err.message, 'error');
+    renderActiveHtmlPageViewer();
+  }
+}
+
+async function revokeActiveHtmlPageAccess() {
+  if (!isHtmlPageAdmin() || !activeHtmlPageId) return;
+  const page = htmlPagesList.find(p => p.id === activeHtmlPageId);
+  if (!page) return;
+
+  try {
+    const res = await fetch(`/api/html-pages/${encodeURIComponent(page.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revoke_token: true })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Gagal mencabut akses');
+    if (data.page) {
+      page.share_token = data.page.share_token;
+      page.is_public = false;
+    }
+    saveLocalHtmlPages(htmlPagesList);
+    renderHtmlPagesSection();
+    Swal.fire('Akses Dicabut', 'Link lama sudah dimatikan dan token baru telah dibuat.', 'success');
+  } catch (err) {
+    Swal.fire('Gagal', err.message, 'error');
+  }
+}
+
 function shareHtmlPageLink(id) {
-  if (!id) return;
-  const shareUrl = `${window.location.origin}/?html=${encodeURIComponent(id)}`;
+  const page = htmlPagesList.find(p => p.id === id);
+  if (!page) return;
+  if (!page.is_public) {
+    Swal.fire('Belum Publik', 'Aktifkan toggle "Bagikan publik" terlebih dahulu agar link bisa dibuka tanpa login.', 'info');
+    return;
+  }
+  const token = page.share_token || page.id;
+  const shareUrl = `${window.location.origin}/?html=${encodeURIComponent(token)}`;
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(shareUrl).then(() => {
       Swal.fire({
@@ -12962,59 +13035,23 @@ function shareActiveHtmlPageLink() {
   shareHtmlPageLink(activeHtmlPageId);
 }
 
-async function openPublicHtmlPageById(id) {
+function openPublicHtmlPageById(token) {
   if (typeof pageLanding !== 'undefined' && pageLanding) pageLanding.classList.add('hidden');
   if (typeof pageDashboard !== 'undefined' && pageDashboard) pageDashboard.classList.add('hidden');
   if (typeof modalLogin !== 'undefined' && modalLogin) modalLogin.classList.add('hidden');
 
   const viewer = document.getElementById('public-html-viewer');
   const frame = document.getElementById('public-html-viewer-frame');
-  const loader = document.getElementById('public-html-loader');
   if (!viewer || !frame) return;
 
   viewer.classList.remove('hidden');
-  if (loader) loader.style.display = 'flex';
-
-  let content = '';
-  if (typeof loadSingleHtmlPageFromCloud === 'function') {
-    const cloudPage = await loadSingleHtmlPageFromCloud({ id });
-    if (cloudPage && cloudPage.content) {
-      content = cloudPage.content;
-    }
-  }
-  if (!content && typeof callAPI === 'function') {
-    try {
-      let legacyCloud = await callAPI({ action: "getAppSetting", key: "ppdb_html_pages" });
-      if (legacyCloud && legacyCloud.val !== undefined) legacyCloud = legacyCloud.val;
-      if (typeof legacyCloud === 'string') {
-        try { legacyCloud = JSON.parse(legacyCloud); } catch (e) {}
-      }
-      if (Array.isArray(legacyCloud)) {
-        const match = legacyCloud.find(p => p.id === id);
-        if (match && match.content) content = match.content;
-      }
-    } catch (e) {}
-  }
-  if (!content) {
-    const localPages = getStoredHtmlPages();
-    const localMatch = localPages.find(p => p.id === id);
-    if (localMatch && localMatch.content) {
-      content = localMatch.content;
-    }
-  }
-
-  if (content) {
-    frame.srcdoc = content;
-    if (loader) loader.style.display = 'none';
-  } else if (loader) {
-    loader.innerHTML = `<div style="text-align:center; padding:20px;">
-      <div style="margin-bottom:12px;">Halaman HTML tidak ditemukan atau belum tersinkron di cloud.</div>
-      <button type="button" onclick="openPublicHtmlPageById('${id}')" style="padding:8px 16px; border-radius:8px; border:none; background:#16a34a; color:#fff; font-weight:600; cursor:pointer;">Coba Muat Ulang</button>
-    </div>`;
-  }
+  frame.src = `/api/public/html/${encodeURIComponent(token)}`;
 }
 
 window.loadHtmlPagesData = loadHtmlPagesData;
+window.syncLocalHtmlPagesToCloud = syncLocalHtmlPagesToCloud;
+window.toggleActiveHtmlPagePublic = toggleActiveHtmlPagePublic;
+window.revokeActiveHtmlPageAccess = revokeActiveHtmlPageAccess;
 window.selectHtmlPage = selectHtmlPage;
 window.openModalHtmlPage = openModalHtmlPage;
 window.closeModalHtmlPage = closeModalHtmlPage;
