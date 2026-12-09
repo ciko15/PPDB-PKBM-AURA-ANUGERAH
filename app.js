@@ -12515,7 +12515,7 @@ async function saveSingleHtmlPageToCloud(page) {
     await callAPI({
       action: "saveAppSetting",
       key: `ppdb_html_page_${page.id}_p${i}`,
-      val: chunk
+      val: { c: chunk }
     });
   }
   await callAPI({
@@ -12538,6 +12538,7 @@ async function loadSingleHtmlPageFromCloud(metaItem) {
     for (let i = 0; i < totalChunks; i++) {
       let part = await callAPI({ action: "getAppSetting", key: `ppdb_html_page_${metaItem.id}_p${i}` });
       if (part && typeof part === 'object' && part.val !== undefined) part = part.val;
+      if (part && typeof part === 'object' && typeof part.c === 'string') part = part.c;
       if (typeof part === 'string') fullContent += part;
     }
     return { ...metaItem, content: fullContent };
@@ -13006,7 +13007,10 @@ async function openPublicHtmlPageById(id) {
     frame.srcdoc = content;
     if (loader) loader.style.display = 'none';
   } else if (loader) {
-    loader.innerHTML = '<div style="text-align:center; padding:20px;">Halaman HTML tidak ditemukan atau belum tersinkron di cloud.</div>';
+    loader.innerHTML = `<div style="text-align:center; padding:20px;">
+      <div style="margin-bottom:12px;">Halaman HTML tidak ditemukan atau belum tersinkron di cloud.</div>
+      <button type="button" onclick="openPublicHtmlPageById('${id}')" style="padding:8px 16px; border-radius:8px; border:none; background:#16a34a; color:#fff; font-weight:600; cursor:pointer;">Coba Muat Ulang</button>
+    </div>`;
   }
 }
 
