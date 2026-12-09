@@ -12491,6 +12491,16 @@ function isHtmlPageAdmin() {
   return Boolean(currentUser && currentUser.role === 'Super Admin');
 }
 
+async function parseJsonSafe(res) {
+  const txt = await res.text();
+  if (!txt) return {};
+  try {
+    return JSON.parse(txt);
+  } catch (e) {
+    return { error: `HTTP ${res.status}: ${txt.slice(0, 120)}` };
+  }
+}
+
 function generateShareToken(length = 24) {
   const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
   const arr = new Uint8Array(length);
@@ -12534,7 +12544,7 @@ async function loadHtmlPagesData() {
   try {
     const res = await fetch('/api/html-pages');
     if (res.ok) {
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (Array.isArray(data.pages)) {
         const localMap = new Map(htmlPagesList.map(p => [p.id, p]));
         const merged = data.pages.map(cloudItem => {
@@ -12587,7 +12597,7 @@ async function syncLocalHtmlPagesToCloud() {
           share_token: p.share_token || generateShareToken(24)
         })
       });
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (res.ok && data.page) {
         p.synced = true;
         p.share_token = data.page.share_token;
@@ -12696,7 +12706,7 @@ async function selectHtmlPage(id) {
     try {
       const res = await fetch(`/api/html-pages/${encodeURIComponent(id)}`);
       if (res.ok) {
-        const data = await res.json();
+        const data = await parseJsonSafe(res);
         if (data.page && data.page.content) {
           page.content = data.page.content;
           page.synced = true;
