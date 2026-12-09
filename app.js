@@ -12528,11 +12528,16 @@ async function saveSingleHtmlPageToCloud(page) {
 async function loadSingleHtmlPageFromCloud(metaItem) {
   if (typeof callAPI !== 'function' || !metaItem || !metaItem.id) return null;
   try {
-    const meta = await callAPI({ action: "getAppSetting", key: `ppdb_html_page_${metaItem.id}_meta` });
+    let meta = await callAPI({ action: "getAppSetting", key: `ppdb_html_page_${metaItem.id}_meta` });
+    if (meta && meta.val !== undefined) meta = meta.val;
+    if (typeof meta === 'string') {
+      try { meta = JSON.parse(meta); } catch (e) {}
+    }
     const totalChunks = (meta && typeof meta.totalChunks === 'number' && meta.totalChunks > 0) ? meta.totalChunks : 1;
     let fullContent = '';
     for (let i = 0; i < totalChunks; i++) {
-      const part = await callAPI({ action: "getAppSetting", key: `ppdb_html_page_${metaItem.id}_p${i}` });
+      let part = await callAPI({ action: "getAppSetting", key: `ppdb_html_page_${metaItem.id}_p${i}` });
+      if (part && typeof part === 'object' && part.val !== undefined) part = part.val;
       if (typeof part === 'string') fullContent += part;
     }
     return { ...metaItem, content: fullContent };
