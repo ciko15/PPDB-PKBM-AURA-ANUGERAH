@@ -14787,7 +14787,7 @@ let copilotChatLoadedUserId = null;
 let copilotSharedHistoryList = [];
 let copilotSharedHistoryMap = new Map();
 let copilotSharedHistoryLoaded = false;
-const COPILOT_ANSWER_ENGINE_VERSION = '2026-12-25-v8';
+const COPILOT_ANSWER_ENGINE_VERSION = '2026-12-25-v9';
 
 // ---------- Cache & Riwayat Pertanyaan Bersama (Semua Pengguna) ----------
 async function findSharedCopilotAnswer(question, scopeIds) {

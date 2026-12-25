@@ -335,6 +335,19 @@
     return false;
   }
 
+  // Perbaiki tampilan kata kunci yang ter-encode pergeseran huruf +3 dari PDF tertentu
+  function decodeShiftedKeyword(index, tok) {
+    if (!tok) return tok;
+    const shifted = String(tok).replace(/[a-z]/g, ch => {
+      const code = ch.charCodeAt(0) - 97;
+      return String.fromCharCode(((code - 3 + 26) % 26) + 97);
+    });
+    if (shifted === tok || shifted.length < 4) return tok;
+    const shiftCount = (index.globalTf && index.globalTf[shifted]) || 0;
+    if (shiftCount >= 1 || STOPWORDS.has(shifted)) return shifted;
+    return tok;
+  }
+
   function buildSubjectOverviewAnswer(index, subjectKeys, level, poolBase) {
     const subjectLabel = subjectKeys.join(' / ');
     const allBooksPool = poolBase.filter(ch => (ch.sourceType || 'book') === 'book' && chunkMatchesSubject(ch, subjectKeys));
@@ -378,18 +391,48 @@
     const booksToShow = level && levelBooks.length ? levelBooks : allBooks;
     const lines = [];
     if (level && !levelBooks.length) {
-      lines.push(`Belum ada buku ${subjectLabel} untuk jenjang ${levelLabel} (${level}) di perpustakaan.`);
-      lines.push(`Yang tersedia saat ini adalah buku ${subjectLabel} jenjang lain:`);
+      lines.push(`Belum ada buku ${subjectLabel} untuk jenjang ${levelLabel} (${level}) di perpustakaan saat ini.`);
+      // Info mapel apa saja yang tersedia di jenjang yang diminta
+      const levelSubjects = [...new Set(index.chunks
+        .filter(c => (!c.sourceType || c.sourceType === 'book') && normalizeText(c.jenjang || '') === level.toLowerCase() && c.mapel)
+        .map(c => c.mapel))];
+      if (levelSubjects.length) {
+        lines.push(`Buku jenjang ${levelLabel} (${level}) yang tersedia saat ini: ${levelSubjects.join(', ')}.`);
+      }
+      const levelsAvailable = [...new Set(allBooks.map(b => b.jenjang).filter(Boolean))];
+      lines.push('');
+      lines.push(`Sebagai referensi, buku ${subjectLabel} yang tersedia saat ini (${levelsAvailable.join(', ') || 'jenjang lain'}):`);
     } else if (level) {
-      lines.push(`Berikut buku ${subjectLabel} untuk jenjang ${levelLabel} (${level}) yang tersedia:`);
+      lines.push(`Berikut materi ${subjectLabel} untuk jenjang ${levelLabel} (${level}) yang tersedia di perpustakaan:`);
     } else {
-      lines.push(`Berikut buku ${subjectLabel} yang tersedia di perpustakaan:`);
+      lines.push(`Berikut materi ${subjectLabel} yang tersedia di perpustakaan:`);
     }
-    for (const b of booksToShow) {
-      lines.push(`📘 ${b.bookName} — ${b.mapel} · ${b.jenjang || '-'}`);
-    }
+    const getBookTopics = (b, limit = 4) => {
+      const bookKey = b.bookId || b.bookName;
+      const mapelTokens = new Set(normalizeText(subjectLabel + ' ' + (b.mapel || '')).split(' '));
+      const raw = (index.bookKeywords && index.bookKeywords[bookKey] ? index.bookKeywords[bookKey] : [])
+        .map(tok => decodeShiftedKeyword(index, tok))
+        .filter(tok => {
+          if (tok.length < 4 || mapelTokens.has(tok) || QUIZ_STOP.has(tok)) return false;
+          if (!/[aeiou]/.test(tok)) return false;
+          if (/^matema/.test(tok)) return false;
+          return true;
+        });
+      return [...new Set(raw)].slice(0, limit);
+    };
+    booksToShow.forEach((b, i) => {
+      const topics = getBookTopics(b, 4);
+      lines.push(`${i + 1}. 📘 ${b.bookName} — ${b.mapel} · ${b.jenjang || '-'}`);
+      if (topics.length) lines.push(`   Topik utama: ${topics.join(', ')}`);
+    });
     lines.push('');
-    lines.push(`Total ${booksToShow.length} buku. Klik sumber di bawah untuk membuka bukunya, atau tanyakan topik spesifik (contoh: "jelaskan persamaan linear").`);
+    const firstTopic = booksToShow[0]
+      ? getBookTopics(booksToShow[0], 6).find(t => t.length >= 5 && !isSubjectOrLevelToken(t))
+      : null;
+    if (level && !levelBooks.length) {
+      lines.push(`Jika Anda membutuhkan modul ${subjectLabel} jenjang ${levelLabel}, silakan minta Admin menambahkan buku/modul tersebut ke perpustakaan.`);
+    }
+    lines.push(`Klik salah satu sumber di bawah untuk mulai membaca. Anda juga bisa bertanya tentang topik tertentu${firstTopic ? `, misalnya: "jelaskan tentang ${firstTopic}"` : ''}.`);
     const sources = booksToShow.map(b => ({
       bookId: b.bookId,
       bookName: b.bookName,
@@ -398,13 +441,18 @@
       sourceType: 'book',
       sourceLabel: ''
     }));
+    const suggestions = [];
+    booksToShow.slice(0, 2).forEach(b => {
+      const kw = getBookTopics(b, 6).find(t => t.length >= 5 && !isSubjectOrLevelToken(t));
+      if (kw) suggestions.push(`Jelaskan tentang ${kw}`);
+    });
     return {
       ok: true,
       intent: 'subject_list',
       answer: lines.join('\n'),
       sources,
       keywords: [subjectLabel, levelLabel].filter(Boolean),
-      suggestions: [],
+      suggestions: [...new Set(suggestions)].slice(0, 3),
       booksCount: booksToShow.length
     };
   }
@@ -720,6 +768,19 @@
       }))
       .sort((a, b) => b.score - a.score);
 
+    // Topik/kata kunci utama per buku (untuk ringkasan daftar buku per mapel)
+    const bookKeywords = Object.create(null);
+    for (const bookKey of Object.keys(bookTf)) {
+      const tf = bookTf[bookKey];
+      const arr = Object.keys(tf)
+        .filter(tok => tok.length >= 4 && !QUIZ_STOP.has(tok))
+        .map(tok => ({ tok, score: tf[tok] * (idf[tok] || 1) }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, 8)
+        .map(x => x.tok);
+      bookKeywords[bookKey] = arr;
+    }
+
     return {
       pages: safePages,
       pageMap,
@@ -728,6 +789,7 @@
       df,
       globalTf,
       bookTf,
+      bookKeywords,
       formulasByPage,
       keywords,
       hasText: chunks.length > 0
@@ -786,6 +848,10 @@
     const words = sent.split(/\s+/);
     const oddShort = words.filter(w => w.replace(/[^a-zA-Z]/g, '').length <= 2).length;
     if (words.length >= 4 && oddShort / words.length > 0.35) quality *= 0.65;
+    // Turunkan kalimat meta/instruksional modul agar bukan itu yang jadi jawaban utama
+    if (/\b(modul ini|kegiatan ini|tujuan pembelajaran|setelah mempelajari|peserta didik|warga belajar|kalian|anda akan|bahan ajar|petunjuk penggunaan|lembar kerja)\b/i.test(sent)) {
+      quality *= 0.62;
+    }
     // Normalisasi ringan agar kalimat panjang tidak selalu menang
     return (score * quality) / Math.sqrt(Math.max(4, chunk.length));
   }
@@ -1258,6 +1324,7 @@
       const s = ch.sentence;
       if (/(adalah|merupakan|yaitu|ialah|berarti|didefinisikan|merujuk|terdiri dari)/i.test(s)) sc += 3;
       if (/^(apa|bagaimana|mengapa|jelaskan|sebutkan)/i.test(s)) sc -= 1;
+      if (/\b(tentu kalian|kalian bisa|mari kita|pada modul ini|modul ini|tujuan pembelajaran|setelah mempelajari|peserta didik diharapkan|warga belajar diharapkan|kegiatan ini|petunjuk penggunaan)\b/i.test(s)) sc -= 2.5;
       if (s.length >= 55 && s.length <= 280) sc += 1;
       if (/\.\s*$/.test(s)) sc += 0.5;
       return sc;
@@ -1297,7 +1364,7 @@
           lines.push(`🧮 Rumus di ${isBookSource ? 'halaman ' + block.page : (block.label || 'halaman')}: ${formulas.slice(0, 3).join(' ; ')}`);
         }
         if (!remaining.length && !(formulas && formulas.length)) {
-          lines.push(`${pagePrefix}: sumber`);
+          lines.push(`${pagePrefix}: dikutip untuk jawaban di atas`);
         }
       }
       const sourceIcon = sourceType === 'school_info' ? '🏫' : sourceType === 'forum' ? '💬' : sourceType === 'kegiatan_comment' ? '🗣️' : '📘';
