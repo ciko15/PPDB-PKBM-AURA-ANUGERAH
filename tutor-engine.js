@@ -25,6 +25,11 @@
     'gimana', 'gmn', 'bagaimanakah', 'berapakah', 'mau', 'ingin', 'pengen', 'pengin', 'belajar',
     'kali', 'dikali', 'dikalikan', 'dikurangi', 'dibagi', 'ditambah', 'hasilnya', 'sebanyak', 'total',
     'pelajari', 'mempelajari', 'materi', 'soal', 'mengenai', 'terangkan', 'kasih',
+    'boleh', 'infokan', 'info', 'informasi', 'tampilkan', 'lihat', 'daftar', 'sebutkan',
+    'kalau', 'kalo', 'tanya', 'ditanya', 'menanyakan', 'cuman', 'cuma', 'kayak', 'kaya',
+    'please', 'explain', 'eksplain', 'about', 'material', 'materials', 'subject', 'tell', 'give',
+    'can', 'could', 'would', 'you', 'do', 'does', 'how', 'what', 'why', 'where', 'when', 'which',
+    'regarding', 'related', 'me', 'my', 'i', 'we',
     'tahu', 'tau', 'nih', 'yaa', 'kok', 'bang', 'cara', 'minta', 'coba', 'boleh',
     'sama', 'juga', 'banget', 'sekali', 'tolong', 'bantuin', 'mohon', 'kak', 'min',
     'contohnya', 'misal', 'misalnya', 'seperti', 'terus', 'lalu', 'terus', 'gak',
@@ -260,6 +265,148 @@
       [a[i], a[j]] = [a[j], a[i]];
     }
     return a;
+  }
+
+  // ==================== SUBJEK / MAPEL / JENJANG ====================
+  const SUBJECT_GROUPS = {
+    'Matematika': ['Matematika'],
+    'IPA': ['IPA', 'Fisika', 'Kimia', 'Biologi'],
+    'IPS': ['IPS', 'Geografi', 'Sosiologi', 'Ekonomi', 'Sejarah Indonesia'],
+    'Bahasa Indonesia': ['Bahasa Indonesia'],
+    'Bahasa Inggris': ['Bahasa Inggris'],
+    'PPKn': ['PPKn'],
+    'Prakarya': ['Prakarya'],
+    'PJOK': ['PJOK'],
+    'Seni Budaya': ['Seni Budaya']
+  };
+  const SUBJECT_TOKEN_SET = new Set([
+    'matematika', 'matematikan', 'matematik', 'mtk', 'ipa', 'ips', 'sains', 'bahasa', 'indonesia',
+    'inggris', 'english', 'ppkn', 'pancasila', 'kewarganegaraan', 'prakarya', 'kewirausahaan',
+    'pjok', 'penjas', 'seni', 'budaya', 'sd', 'mi', 'smp', 'mts', 'sma', 'smk', 'ma', 'paket',
+    'a', 'b', 'c', 'sekolah', 'dasar', 'menengah', 'pertama', 'atas'
+  ]);
+  const LEVEL_LABELS = { 'Paket A': 'SD/MI', 'Paket B': 'SMP/MTs', 'Paket C': 'SMA/SMK' };
+
+  function detectSubjectsInQuery(qNorm) {
+    const found = [];
+    const rules = [
+      [/\b(matematik\w*|mtk)\b/, 'Matematika'],
+      [/\b(ipa|sains|ilmu pengetahuan alam)\b/, 'IPA'],
+      [/\b(ips|ilmu pengetahuan sosial)\b/, 'IPS'],
+      [/\bbahasa\s+indonesia\b/, 'Bahasa Indonesia'],
+      [/\b(bahasa\s+inggris|english|inggris)\b/, 'Bahasa Inggris'],
+      [/\b(ppkn|pancasila|kewarganegaraan)\b/, 'PPKn'],
+      [/\b(prakarya|kewirausahaan)\b/, 'Prakarya'],
+      [/\b(pjok|penjas)\b/, 'PJOK'],
+      [/\bseni\s+budaya\b/, 'Seni Budaya']
+    ];
+    for (const [re, subject] of rules) {
+      if (re.test(qNorm)) found.push(subject);
+    }
+    return found;
+  }
+
+  function detectLevelInQuery(qNorm) {
+    if (/\b(sd|mi|sekolah\s+dasar|paket\s+a)\b/i.test(qNorm)) return 'Paket A';
+    if (/\b(smp|mts|sekolah\s+menengah\s+pertama|paket\s+b)\b/i.test(qNorm)) return 'Paket B';
+    if (/\b(sma|smk|sekolah\s+menengah\s+atas|paket\s+c)\b/i.test(qNorm)) return 'Paket C';
+    return '';
+  }
+
+  function isSubjectOrLevelToken(tok) {
+    if (!tok) return false;
+    if (SUBJECT_TOKEN_SET.has(tok)) return true;
+    if (/^matematik/.test(tok)) return true;
+    return false;
+  }
+
+  function chunkMatchesSubject(ch, subjectKeys) {
+    if (!ch || (ch.sourceType && ch.sourceType !== 'book')) return false;
+    const mapel = normalizeText(ch.mapel || '');
+    const bookName = normalizeText(ch.bookName || '');
+    for (const key of subjectKeys) {
+      const aliases = SUBJECT_GROUPS[key] || [key];
+      for (const alias of aliases) {
+        const a = normalizeText(alias);
+        if (!a) continue;
+        if (mapel === a || mapel.includes(a) || bookName.includes(a)) return true;
+      }
+    }
+    return false;
+  }
+
+  function buildSubjectOverviewAnswer(index, subjectKeys, level, poolBase) {
+    const subjectLabel = subjectKeys.join(' / ');
+    const allBooksPool = poolBase.filter(ch => (ch.sourceType || 'book') === 'book' && chunkMatchesSubject(ch, subjectKeys));
+    const bookMap = new Map();
+    for (const ch of allBooksPool) {
+      const key = ch.bookId || ch.bookName;
+      if (!bookMap.has(key)) {
+        bookMap.set(key, {
+          bookId: ch.bookId || '',
+          bookName: ch.bookName || 'Buku',
+          mapel: ch.mapel || subjectLabel,
+          jenjang: ch.jenjang || '',
+          firstPage: ch.page || 1
+        });
+      } else {
+        const b = bookMap.get(key);
+        if (Number(ch.page) && (!b.firstPage || Number(ch.page) < Number(b.firstPage))) b.firstPage = Number(ch.page);
+      }
+    }
+    const allBooks = [...bookMap.values()];
+    const levelLabel = level ? (LEVEL_LABELS[level] || level) : '';
+    if (!allBooks.length) {
+      const availableMapel = [...new Set(index.chunks.filter(c => (!c.sourceType || c.sourceType === 'book') && c.mapel).map(c => c.mapel))];
+      return {
+        ok: true,
+        intent: 'subject_list',
+        answer: `Belum ada buku dengan mapel ${subjectLabel} di perpustakaan saat ini.\n\nMapel yang tersedia: ${availableMapel.join(', ') || '-'}.`,
+        sources: [],
+        keywords: [subjectLabel],
+        suggestions: []
+      };
+    }
+    const levelOrder = { 'Paket A': 1, 'Paket B': 2, 'Paket C': 3 };
+    allBooks.sort((a, b) => {
+      const oa = levelOrder[a.jenjang] || 9;
+      const ob = levelOrder[b.jenjang] || 9;
+      if (oa !== ob) return oa - ob;
+      return String(a.bookName).localeCompare(String(b.bookName));
+    });
+    const levelBooks = level ? allBooks.filter(b => String(b.jenjang || '').toLowerCase() === level.toLowerCase()) : [];
+    const booksToShow = level && levelBooks.length ? levelBooks : allBooks;
+    const lines = [];
+    if (level && !levelBooks.length) {
+      lines.push(`Belum ada buku ${subjectLabel} untuk jenjang ${levelLabel} (${level}) di perpustakaan.`);
+      lines.push(`Yang tersedia saat ini adalah buku ${subjectLabel} jenjang lain:`);
+    } else if (level) {
+      lines.push(`Berikut buku ${subjectLabel} untuk jenjang ${levelLabel} (${level}) yang tersedia:`);
+    } else {
+      lines.push(`Berikut buku ${subjectLabel} yang tersedia di perpustakaan:`);
+    }
+    for (const b of booksToShow) {
+      lines.push(`📘 ${b.bookName} — ${b.mapel} · ${b.jenjang || '-'}`);
+    }
+    lines.push('');
+    lines.push(`Total ${booksToShow.length} buku. Klik sumber di bawah untuk membuka bukunya, atau tanyakan topik spesifik (contoh: "jelaskan persamaan linear").`);
+    const sources = booksToShow.map(b => ({
+      bookId: b.bookId,
+      bookName: b.bookName,
+      mapel: b.mapel,
+      page: b.firstPage || 1,
+      sourceType: 'book',
+      sourceLabel: ''
+    }));
+    return {
+      ok: true,
+      intent: 'subject_list',
+      answer: lines.join('\n'),
+      sources,
+      keywords: [subjectLabel, levelLabel].filter(Boolean),
+      suggestions: [],
+      booksCount: booksToShow.length
+    };
   }
 
   // ==================== EKSTRAKSI RUMUS & SOLVER MATEMATIKA DETERMINISTIK ====================
@@ -891,7 +1038,7 @@
     const scopeBookIds = Array.isArray(opts.bookIds) && opts.bookIds.length
       ? new Set(opts.bookIds.map(id => String(id)))
       : null;
-    const pool = scopeBookIds
+    let pool = scopeBookIds
       ? index.chunks.filter(ch => scopeBookIds.has(String(ch.bookId)))
       : index.chunks;
 
@@ -904,6 +1051,26 @@
         keywords: [],
         suggestions: []
       };
+    }
+
+    // Deteksi mapel & jenjang dari pertanyaan (mis. "materi matematika SD", "bahasa inggris", "IPA")
+    const subjectKeys = detectSubjectsInQuery(qNorm);
+    const levelKey = detectLevelInQuery(qNorm);
+    if (subjectKeys.length) {
+      const topicTokens = qTokens.filter(t => !isSubjectOrLevelToken(t));
+      // Jika hanya menanyakan mapel/jenjang tanpa topik spesifik -> tampilkan daftar buku mapel tsb
+      if (!topicTokens.length) {
+        return buildSubjectOverviewAnswer(index, subjectKeys, levelKey, pool);
+      }
+      const subjectPool = pool.filter(ch => chunkMatchesSubject(ch, subjectKeys));
+      if (!subjectPool.length) {
+        return buildSubjectOverviewAnswer(index, subjectKeys, levelKey, pool);
+      }
+      pool = subjectPool;
+      if (levelKey) {
+        const levelPool = pool.filter(ch => normalizeText(ch.jenjang || '') === levelKey.toLowerCase());
+        if (levelPool.length) pool = levelPool;
+      }
     }
 
     const queryTermsMulti = buildQueryTerms(qTokens);
