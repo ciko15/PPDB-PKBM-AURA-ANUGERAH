@@ -26,6 +26,8 @@
     'kali', 'dikali', 'dikalikan', 'dikurangi', 'dibagi', 'ditambah', 'hasilnya', 'sebanyak', 'total',
     'pelajari', 'mempelajari', 'materi', 'soal', 'mengenai', 'terangkan', 'kasih',
     'boleh', 'infokan', 'info', 'informasi', 'tampilkan', 'lihat', 'daftar', 'sebutkan',
+    'buku', 'pelajaran', 'mapel', 'mata', 'materinya', 'saja', 'ajah', 'ada', 'isi', 'topik',
+    'kurikulum', 'judul', 'bab', 'halaman', 'kelas', 'contohnya', 'macam', 'jenis',
     'kalau', 'kalo', 'tanya', 'ditanya', 'menanyakan', 'cuman', 'cuma', 'kayak', 'kaya',
     'please', 'explain', 'eksplain', 'about', 'material', 'materials', 'subject', 'tell', 'give',
     'can', 'could', 'would', 'you', 'do', 'does', 'how', 'what', 'why', 'where', 'when', 'which',
@@ -323,6 +325,16 @@
     if (/\b(sd|mi|sekolah\s+dasar|paket\s+a)\b/i.test(qNorm)) return 'Paket A';
     if (/\b(smp|mts|sekolah\s+menengah\s+pertama|paket\s+b)\b/i.test(qNorm)) return 'Paket B';
     if (/\b(sma|smk|sekolah\s+menengah\s+atas|paket\s+c)\b/i.test(qNorm)) return 'Paket C';
+    // Dukung penyebutan "kelas 4/5/6" (SD), "kelas 7/8/9" (SMP), "kelas 10/11/12" (SMA)
+    const km = qNorm.match(/\bkelas\s+(\d{1,2}|iv|v|vi|vii|viii|ix|x|xi|xii)\b/i);
+    if (km) {
+      const raw = km[1].toLowerCase();
+      const mapRoman = { iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10, xi: 11, xii: 12 };
+      const n = /^\d+$/.test(raw) ? parseInt(raw, 10) : (mapRoman[raw] || 0);
+      if (n >= 1 && n <= 6) return 'Paket A';
+      if (n >= 7 && n <= 9) return 'Paket B';
+      if (n >= 10 && n <= 12) return 'Paket C';
+    }
     return '';
   }
 
@@ -1247,7 +1259,7 @@
     const subjectKeys = strictSchoolInfoIntent ? [] : detectSubjectsInQuery(qNorm);
     const levelKey = detectLevelInQuery(qNorm);
     if (subjectKeys.length) {
-      const topicTokens = qTokens.filter(t => !isSubjectOrLevelToken(t));
+      const topicTokens = qTokens.filter(t => !isSubjectOrLevelToken(t) && !/^\d+$/.test(t));
       // Jika hanya menanyakan mapel/jenjang tanpa topik spesifik -> tampilkan daftar buku mapel tsb
       if (!topicTokens.length) {
         return buildSubjectOverviewAnswer(index, subjectKeys, levelKey, pool);
