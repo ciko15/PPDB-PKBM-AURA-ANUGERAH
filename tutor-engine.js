@@ -28,6 +28,8 @@
     'boleh', 'infokan', 'info', 'informasi', 'tampilkan', 'lihat', 'daftar', 'sebutkan',
     'buku', 'pelajaran', 'mapel', 'mata', 'materinya', 'saja', 'ajah', 'ada', 'isi', 'topik',
     'kurikulum', 'judul', 'bab', 'halaman', 'kelas', 'contohnya', 'macam', 'jenis',
+    'semester', 'ganjil', 'genap', 'ajaran', 'tema', 'revisi', 'edisi', 'pdf', 'file', 'link',
+    'modul', 'subbab', 'unit', 'materi', 'pelajarannya', 'bukunya',
     'kalau', 'kalo', 'tanya', 'ditanya', 'menanyakan', 'cuman', 'cuma', 'kayak', 'kaya',
     'please', 'explain', 'eksplain', 'about', 'material', 'materials', 'subject', 'tell', 'give',
     'can', 'could', 'would', 'you', 'do', 'does', 'how', 'what', 'why', 'where', 'when', 'which',
@@ -244,6 +246,14 @@
       if (wordsCheck.length >= 4 && (veryShort / wordsCheck.length) > 0.5) continue;
       // Lewati baris ALL CAPS yang terlalu panjang (judul/bab)
       if (clean === clean.toUpperCase() && clean.length < 90) continue;
+      // Lewati kutipan daftar pustaka / bibliografi
+      if (/^(kemdikbud|kemendikbud|kementerian|depdiknas|depdikbud|balitbang|direktorat|pusat\s+penelitian|penerbit|jakarta|bandung|surabaya|yogyakarta|bogor|semarang|malang)\b/i.test(clean) &&
+        /(\(\d{4}\)|\b(19|20)\d{2}\b|isbn|press|penerbit|kurikulum|kemdikbud|kemendikbud|jakarta|bandung|yogyakarta|surabaya)/i.test(clean)) continue;
+      if (/\(\d{4}\)/.test(clean) && /(jakarta|bandung|surabaya|yogyakarta|penerbit|press|kemdikbud|kemendikbud|kurikulum)/i.test(clean)) continue;
+      if (/\bISBN\b|Daftar\s+Pustaka|Bibliografi/i.test(clean)) continue;
+      // Lewati baris header berulang buku/modul
+      if (/(Modul\s+Tema|Setara\s+(SD|SMP|SMA)|Paket\s+[ABC]\s+Setara|Tingkatan\s+(I|II|III|IV|V|VI))\b/i.test(clean) &&
+        clean.length <= 160 && !/[.!?]$/.test(clean)) continue;
       if (clean.length > 420) {
         // Pecah kalimat panjang berdasarkan koma/titik koma
         const pieces = clean.split(/[;:]\s+|,\s+(?=[A-Z])/);
@@ -871,6 +881,27 @@
       }
     }
 
+    // Buang kalimat header/boilerplate yang berulang di banyak halaman buku yang sama
+    const sentenceBookPages = new Map();
+    for (const ch of chunks) {
+      const sKey = normalizeText(ch.sentence).slice(0, 110);
+      const bk = `${ch.bookId || ch.bookName || ''}`;
+      if (!sentenceBookPages.has(sKey)) sentenceBookPages.set(sKey, new Map());
+      const pageMapForSentence = sentenceBookPages.get(sKey);
+      if (!pageMapForSentence.has(bk)) pageMapForSentence.set(bk, new Set());
+      pageMapForSentence.get(bk).add(ch.page);
+    }
+    const keptChunks = chunks.filter(ch => {
+      const sKey = normalizeText(ch.sentence).slice(0, 110);
+      const pm = sentenceBookPages.get(sKey);
+      const bk = `${ch.bookId || ch.bookName || ''}`;
+      const pages = pm && pm.get(bk) ? pm.get(bk) : null;
+      if (pages && pages.size >= 3 && ch.sentence.length <= 200) return false;
+      return true;
+    });
+    chunks.length = 0;
+    chunks.push(...keptChunks);
+
     const N = Math.max(1, chunks.length);
     const idf = Object.create(null);
     for (const tok of Object.keys(df)) {
@@ -1266,7 +1297,17 @@
       pool = subjectPool;
       if (levelKey) {
         const levelPool = pool.filter(ch => normalizeText(ch.jenjang || '') === levelKey.toLowerCase());
-        if (levelPool.length) pool = levelPool;
+        if (!levelPool.length) {
+          return {
+            ok: false,
+            intent: 'subject_list',
+            answer: `Belum ada buku ${subjectKeys.join(' / ')} untuk jenjang ${LEVEL_LABELS[levelKey] || levelKey} (${levelKey}) di perpustakaan.`,
+            sources: [],
+            keywords: [],
+            suggestions: []
+          };
+        }
+        pool = levelPool;
       }
     }
 
@@ -1326,7 +1367,19 @@
 
     const bestScore = scored.length ? scored[0].score : 0;
 
-    if (!scored.length || bestScore < 0.12) {
+    // Cek kecukupan bukti: jika kata kunci topik tidak cukup cocok, lebih baik bilang tidak ada daripada menjawab ngawur
+    let topMatchedOriginal = 0;
+    const meaningfulQueryTokens = qTokens.filter(t => !/^\d+$/.test(t) && !isSubjectOrLevelToken(t));
+    if (scored.length && scored[0].chunk) {
+      const topCh = scored[0].chunk;
+      topMatchedOriginal = meaningfulQueryTokens.filter(t => tokenMatchScore(t, stemToken(t), topCh) >= 0.5).length;
+    }
+    const requiredMatched = meaningfulQueryTokens.length >= 3
+      ? Math.ceil(meaningfulQueryTokens.length * 0.5)
+      : (meaningfulQueryTokens.length >= 2 ? 1 : 0);
+    const weakCoverage = meaningfulQueryTokens.length >= 2 && topMatchedOriginal < requiredMatched;
+
+    if (!scored.length || bestScore < 0.15 || weakCoverage) {
       if (strictSchoolInfoIntent) {
         return {
           ok: false,
@@ -1359,9 +1412,9 @@
       return {
         ok: false,
         intent: 'multi_qa',
-        answer: 'Maaf, saya belum menemukan materi yang cocok di buku-buku yang tersedia. Coba gunakan kata kunci lain atau sebutkan nama topiknya.',
+        answer: 'Maaf, informasi/materi tersebut tidak tersedia di buku atau data yang ada.',
         sources: [],
-        keywords: (index.keywords || []).slice(0, 5).map(k => k.token),
+        keywords: [],
         suggestions
       };
     }
