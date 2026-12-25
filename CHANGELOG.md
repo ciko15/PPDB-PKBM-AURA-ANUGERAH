@@ -1,0 +1,25 @@
+# Changelog SIGAP AURA
+
+## [2.0.0] - 2026-12-25
+
+### Fitur Baru
+- Tutor Belajar AI Lokal tanpa API AI (pencarian teks buku, ringkasan, kuis, catatan belajar).
+- Ekstraksi teks seluruh buku + OCR lokal Tesseract untuk PDF scan.
+- Sinkronisasi cache teks buku ke Supabase (`npm run sync:book-texts`).
+- Copilot lintas buku dengan sumber: buku, informasi sekolah, forum Q&A, dan komentar kegiatan.
+- Solver matematika deterministik: aritmatika, persentase, persamaan linear satu variabel.
+- Deteksi dan tampilan rumus dari halaman buku.
+- Cuplikan halaman asli buku (gambar/diagram) lewat popup kecil.
+- Chat melayang bulat di menu Materi & Buku Pelajaran.
+- Riwayat chat pribadi, arsip percakapan, dan riwayat pertanyaan bersama semua pengguna.
+- Fitur komentar/tanya jawab pada menu Informasi Kegiatan & Warta PKBM.
+- Penyimpanan riwayat baca & jam belajar ke backend/Supabase.
+- API Vercel untuk reading history, copilot history, kegiatan comments, dan book texts.
+
+### Perbaikan
+- Kartu library buku dibuat seragam dan lebih ringkas.
+- Popup Copilot tanpa background blur dan selalu tampil di atas overlay.
+- Jawaban Copilot menjawab pertanyaan terlebih dahulu baru menampilkan korelasi referensi.
+- Jawaban hitungan murni tidak lagi menambahkan referensi buku yang tidak relevan.
+- Judul & mapel buku dikoreksi otomatis berdasarkan isi PDF.
+- Versioning aplikasi ditambahkan (`version.json`, tampilan versi di UI, cache busting aset).

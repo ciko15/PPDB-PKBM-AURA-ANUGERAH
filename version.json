@@ -1,0 +1,19 @@
+{
+  "name": "SIGAP AURA",
+  "description": "Sistem Informasi & Gerbang Akademik PKBM Aura Anugerah",
+  "version": "2.0.0",
+  "buildDate": "2026-12-25",
+  "changelog": [
+    "Tutor Belajar AI Lokal (tanpa API AI): tanya jawab buku, ringkasan, kuis, catatan",
+    "Ekstraksi teks & OCR lokal 50 buku pelajaran + sinkronisasi Supabase",
+    "Copilot lintas buku dengan sumber buku, informasi sekolah, forum, dan komentar kegiatan",
+    "Kalkulator/penyelesai rumus matematika deterministik (aritmatika, persen, persamaan linear)",
+    "Cuplikan halaman asli buku (popup gambar) + jawaban langsung sebelum referensi",
+    "Chat melayang Copilot di menu Materi & Buku Pelajaran",
+    "Riwayat pertanyaan bersama semua pengguna + cache jawaban",
+    "Library buku dengan thumbnail bulat di kiri dan pilihan sumber",
+    "Komentar / tanya jawab pada Informasi Kegiatan & Warta PKBM",
+    "Penyimpanan riwayat baca & jam belajar ke server/Supabase",
+    "Perbaikan tampilan kartu library buku, popup tanpa blur, versioning aplikasi"
+  ]
+}

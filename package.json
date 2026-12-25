@@ -1,12 +1,16 @@
 {
   "name": "ppdb-pkbm-server",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "Backend Google Sheets API v4 Express Server for PPDB PKBM Aura Anugerah",
   "main": "server.js",
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "extract:books": "node scripts/extract-book-texts.mjs",
+    "extract:books:sheet": "node scripts/extract-book-texts.mjs --from-sheet",
+    "extract:books:ocr": "node scripts/extract-book-texts.mjs --ocr",
+    "sync:book-texts": "node scripts/extract-book-texts.mjs --push-supabase"
   },
   "dependencies": {
     "cors": "^2.8.5",
@@ -15,5 +19,10 @@
     "google-auth-library": "^9.14.1",
     "google-spreadsheet": "^4.1.4",
     "web-push": "^3.6.7"
+  },
+  "devDependencies": {
+    "canvas": "^3.2.5",
+    "pdfjs-dist": "^4.10.38",
+    "tesseract.js": "^7.0.0"
   }
 }

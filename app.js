@@ -1,3 +1,8 @@
+// Versi Aplikasi
+const APP_VERSION = '2.0.0';
+const APP_BUILD_DATE = '2026-12-25';
+window.APP_VERSION = APP_VERSION;
+
 // Konfigurasi API Endpoint (Ubah USE_LOCAL_SERVER = true jika menjalankan server Node.js lokal 'npm start')
 const USE_LOCAL_SERVER = false;
 const LOCAL_API_URL = "http://localhost:3001/api";
@@ -84,31 +89,38 @@ function openDocIndexedDB() {
       return;
     }
     try {
-      const req = indexedDB.open('SigapAuraDocDB', 1);
+      const req = indexedDB.open('SigapAuraDocDB', 2);
       req.onupgradeneeded = (e) => {
         const db = e.target.result;
         if (!db.objectStoreNames.contains('docs')) {
           db.createObjectStore('docs');
+        }
+        // Cache teks buku untuk Tutor Belajar AI Lokal (tanpa API)
+        if (!db.objectStoreNames.contains('book_texts')) {
+          db.createObjectStore('book_texts');
         }
       };
       req.onsuccess = (e) => {
         const db = e.target.result;
         // Muat seluruh berkas dari IndexedDB ke memoryDocCache saat startup
         try {
-          const tx = db.transaction('docs', 'readonly');
-          const store = tx.objectStore('docs');
-          const cursorReq = store.openCursor();
-          cursorReq.onsuccess = (ev) => {
-            const cursor = ev.target.result;
-            if (cursor) {
-              memoryDocCache.set(cursor.key, cursor.value);
-              cursor.continue();
-            }
-          };
+          if (db.objectStoreNames.contains('docs')) {
+            const tx = db.transaction('docs', 'readonly');
+            const store = tx.objectStore('docs');
+            const cursorReq = store.openCursor();
+            cursorReq.onsuccess = (ev) => {
+              const cursor = ev.target.result;
+              if (cursor) {
+                memoryDocCache.set(cursor.key, cursor.value);
+                cursor.continue();
+              }
+            };
+          }
         } catch (err) { }
         resolve(db);
       };
       req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
     } catch (err) {
       resolve(null);
     }
@@ -601,6 +613,7 @@ function switchMobileTab(targetId, btnEl, recordHistory = true) {
   if (targetId === 'section-bayar') {
     if (typeof loadBayarData === 'function') loadBayarData();
   }
+  if (targetId === 'section-copilot') loadCopilotSection();
   if (targetId === 'section-materi') loadBukuData();
   if (targetId === 'section-riwayat-baca') {
     if (typeof loadRiwayatBacaData === 'function') loadRiwayatBacaData();
@@ -677,11 +690,18 @@ function toggleDropdownMenu(dropdownId) {
   }
 }
 
+function applyAppVersionLabels() {
+  document.querySelectorAll('[data-app-version]').forEach(el => {
+    el.textContent = 'v' + APP_VERSION;
+  });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
   initTheme();
   setupEventListeners();
   checkLocalSession();
   initServiceWorkerAndPush();
+  applyAppVersionLabels();
   if (window.lucide && typeof window.lucide.createIcons === 'function') {
     window.lucide.createIcons();
   }
@@ -722,6 +742,7 @@ function setupEventListeners() {
         muatLogNotifikasiDashboard();
       }
       if (targetId === 'section-list') loadAllSiswa();
+      if (targetId === 'section-copilot') loadCopilotSection();
       if (targetId === 'section-materi') loadBukuData();
       if (targetId === 'section-riwayat-baca') {
         loadBukuData();
@@ -7964,7 +7985,7 @@ function getCurrentUserId() {
 // ==================== BUKU & READING HISTORIES SYNC ====================
 
 // Kirim request ke backend Node.js untuk menyimpan last_page
-async function saveReadingHistoryBackend(bookId, lastPage, totalPages = 28, bookTitle = '', cover = '', addedMinutes = 0) {
+async function saveReadingHistoryBackend(bookId, lastPage, totalPages = 28, bookTitle = '', cover = '', addedMinutes = 0, addedSeconds = 0) {
   const userId = getCurrentUserId();
   if (!bookId) return;
 
@@ -7976,8 +7997,16 @@ async function saveReadingHistoryBackend(bookId, lastPage, totalPages = 28, book
       readingHistoriesList[existingIdx].last_page = Math.max(parseInt(readingHistoriesList[existingIdx].last_page || 1, 10), parseInt(lastPage || 1, 10));
       if (totalPages) readingHistoriesList[existingIdx].total_pages = totalPages;
       if (bookTitle) readingHistoriesList[existingIdx].book_title = bookTitle;
+      const prevMinutes = parseInt(readingHistoriesList[existingIdx].study_minutes || 0, 10) || 0;
+      const prevSeconds = readingHistoriesList[existingIdx].study_seconds !== undefined
+        ? (parseInt(readingHistoriesList[existingIdx].study_seconds, 10) || 0)
+        : (prevMinutes * 60);
       if (addedMinutes > 0) {
-        readingHistoriesList[existingIdx].study_minutes = (parseInt(readingHistoriesList[existingIdx].study_minutes || 0, 10)) + addedMinutes;
+        readingHistoriesList[existingIdx].study_minutes = prevMinutes + addedMinutes;
+        readingHistoriesList[existingIdx].last_study_at = nowIso;
+      }
+      if (addedSeconds > 0) {
+        readingHistoriesList[existingIdx].study_seconds = prevSeconds + addedSeconds;
       }
       readingHistoriesList[existingIdx].updated_at = nowIso;
     } else {
@@ -7990,15 +8019,17 @@ async function saveReadingHistoryBackend(bookId, lastPage, totalPages = 28, book
         book_title: bookTitle,
         cover: cover,
         study_minutes: addedMinutes > 0 ? addedMinutes : 0,
+        study_seconds: addedSeconds > 0 ? addedSeconds : (addedMinutes > 0 ? addedMinutes * 60 : 0),
+        last_study_at: addedMinutes > 0 ? nowIso : null,
         updated_at: nowIso
       });
     }
     localStorage.setItem(`ppdb_reading_histories_${userId}`, JSON.stringify(readingHistoriesList));
   } catch (e) { }
 
-  // Kirim ke backend Node.js
+  // Kirim ke backend Node.js (termasuk akumulasi jam belajar)
   try {
-    await fetch('/api/reading-history', {
+    const res = await fetch('/api/reading-history', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -8007,9 +8038,25 @@ async function saveReadingHistoryBackend(bookId, lastPage, totalPages = 28, book
         lastPage,
         totalPages,
         bookTitle,
-        cover
+        cover,
+        addedMinutes,
+        durationSeconds: addedSeconds
       })
     });
+    const cType = res.headers.get('content-type') || '';
+    if (res.ok && cType.includes('application/json')) {
+      const json = await res.json();
+      if (json && json.status === 'SUCCESS' && json.data) {
+        const idx = readingHistoriesList.findIndex(h => String(h.user_id) === String(userId) && String(h.book_id) === String(bookId));
+        if (idx >= 0) {
+          // Sinkronkan angka jam belajar dari server agar tidak hilang saat ganti perangkat
+          if (json.data.study_minutes !== undefined) readingHistoriesList[idx].study_minutes = json.data.study_minutes;
+          if (json.data.study_seconds !== undefined) readingHistoriesList[idx].study_seconds = json.data.study_seconds;
+          if (json.data.last_study_at) readingHistoriesList[idx].last_study_at = json.data.last_study_at;
+          try { localStorage.setItem(`ppdb_reading_histories_${userId}`, JSON.stringify(readingHistoriesList)); } catch (e) { }
+        }
+      }
+    }
   } catch (err) {
     console.warn('Gagal simpan riwayat baca ke backend:', err.message);
   }
@@ -8147,6 +8194,9 @@ function renderRiwayatBacaSection() {
           </div>
           <div style="width: 100%; height: 7px; background: rgba(0,0,0,0.06); border-radius: 99px; overflow: hidden;">
             <div style="width: ${pct}%; height: 100%; background: linear-gradient(90deg, var(--primary-color) 0%, #10b981 100%); border-radius: 99px;"></div>
+          </div>
+          <div style="margin-top: 8px; font-size: 12px; color: var(--text-muted);">
+            ⏱️ Jam belajar modul ini: <b style="color: var(--text-color);">${parseInt(latest.study_minutes || 0, 10) || 0} menit</b>
           </div>
         </div>
       `;
@@ -8393,6 +8443,14 @@ async function loadBukuData() {
   try {
     loadRiwayatBacaData(); // Ambil riwayat baca buku
   } catch (e) { }
+
+  // Terapkan judul/mapel asli hasil deteksi isi buku (agar katalog tidak salah label)
+  if (typeof loadBookMetadataOverrides === 'function') loadBookMetadataOverrides();
+
+  // Cek buku baru yang belum memiliki cache teks, lalu proses otomatis di latar belakang
+  setTimeout(() => {
+    if (typeof autoProcessNewBooks === 'function') autoProcessNewBooks();
+  }, 900);
 }
 
 function onJenjangFilterChange() {
@@ -8451,8 +8509,14 @@ function updateBelajarStats() {
   const uniqueStudents = new Set(todayLogs.map(x => x.namaSiswa));
   if (elSiswaAktif) elSiswaAktif.textContent = uniqueStudents.size;
 
-  // Hitung total jam belajar
-  const totalDetik = sesiBelajarLog.reduce((acc, curr) => acc + (curr.durasiDetik || 0), 0);
+  // Hitung total jam belajar (gabungkan log sesi lokal + riwayat jam belajar dari server)
+  const totalDetikLog = sesiBelajarLog.reduce((acc, curr) => acc + (curr.durasiDetik || 0), 0);
+  const totalDetikHistori = (readingHistoriesList || []).reduce((acc, h) => {
+    const sec = Number(h.study_seconds) || 0;
+    if (sec > 0) return acc + sec;
+    return acc + ((Number(h.study_minutes) || 0) * 60);
+  }, 0);
+  const totalDetik = Math.max(totalDetikLog, totalDetikHistori);
   const totalJam = (totalDetik / 3600).toFixed(1);
   if (elJamBelajar) elJamBelajar.textContent = `${totalJam} Jam`;
 }
@@ -8530,6 +8594,10 @@ function renderBukuPopuler() {
             <button class="btn btn-primary" style="flex: 1; justify-content: center; font-size: 12.5px; padding: 7px 12px;" onclick="mulaiBelajarBuku('${b.id}')">
               <i data-lucide="play-circle" style="width: 14px; height: 14px;"></i> Baca Sekarang
             </button>
+            <button class="btn btn-icon" onclick="bukaTutorBuku('${b.id}')" title="Belajar dengan Tutor AI (semua akun)"
+              style="color: #7c3aed; border-color: rgba(124, 58, 237, 0.3);">
+              <i data-lucide="sparkles" style="width: 14px; height: 14px;"></i>
+            </button>
             ${isPetugas ? `
               <button class="btn btn-icon" onclick="showEditBukuModal('${b.id}')" title="Edit Buku">
                 <i data-lucide="pencil" style="width: 13px; height: 13px;"></i>
@@ -8584,6 +8652,10 @@ function renderBukuGrid(data) {
             <button class="btn btn-primary" style="flex: 1; justify-content: center; font-size: 12.5px; padding: 7px 12px;" onclick="mulaiBelajarBuku('${b.id}')">
               <i data-lucide="play-circle" style="width: 14px; height: 14px;"></i> Mulai Belajar
             </button>
+            <button class="btn btn-icon" onclick="bukaTutorBuku('${b.id}')" title="Belajar dengan Tutor AI (semua akun)"
+              style="color: #7c3aed; border-color: rgba(124, 58, 237, 0.3);">
+              <i data-lucide="sparkles" style="width: 14px; height: 14px;"></i>
+            </button>
             ${isPetugas ? `
               <button class="btn btn-icon" onclick="showEditBukuModal('${b.id}')" title="Edit Buku">
                 <i data-lucide="pencil" style="width: 14px; height: 14px;"></i>
@@ -8605,11 +8677,322 @@ function renderBukuGrid(data) {
 
 // ==================== LIVE BELAJAR, ABSENSI, & READER ====================
 
-async function mulaiBelajarBuku(bukuId, explicitStartPage = null) {
+async function bukaTutorBuku(bukuId) {
+  // Akses Tutor Belajar AI untuk SEMUA jenis akun (Siswa, Guru, Admin, Super Admin)
+  // Langsung buka reader + panel Tutor AI tanpa dialog konfirmasi agar cepat bertanya materi
+  const book = bukuList.find(b => String(b.id) === String(bukuId));
+  if (!book) return;
+  const userName = currentUser ? currentUser.nama : 'Peserta Didik Mandiri';
+  let savedHistory = null;
+  try { savedHistory = await fetchBookReadingHistory(book.id); } catch (e) { }
+  const startPage = savedHistory ? (parseInt(savedHistory.last_page, 10) || 1) : 1;
+  launchReaderSession(book, userName, startPage);
+  setTimeout(() => {
+    if (typeof openTutorPanel === 'function') openTutorPanel();
+  }, 450);
+}
+
+function bukaCopilotDariMateri() {
+  switchMobileTab('section-copilot');
+}
+
+// ==================== HALAMAN COPILOT BELAJAR AI (SEMUA AKUN) ====================
+function getCopilotGreetingMessage() {
+  const nama = currentUser && currentUser.nama ? currentUser.nama : 'Pengguna';
+  const peran = currentUser && currentUser.role ? currentUser.role : '';
+  return {
+    role: 'assistant',
+    text: `Halo ${nama}${peran ? ` (${peran})` : ''}! 👋 Saya Copilot Belajar. Tanyakan materi apa saja — saya jelaskan berdasarkan buku-buku yang tersedia lengkap dengan sumber buku & halamannya. Semua proses lokal, tanpa API AI.`,
+    sources: []
+  };
+}
+
+function loadCopilotSection() {
+  if (typeof loadCopilotChatForCurrentUser === 'function') loadCopilotChatForCurrentUser();
+  if (typeof copilotChatMessages !== 'undefined') {
+    if (!copilotChatMessages.length) {
+      copilotChatMessages.push(getCopilotGreetingMessage());
+    }
+    renderCopilotChat();
+  }
+  if (typeof renderCopilotContextBar === 'function') renderCopilotContextBar();
+  if (typeof ensureMultiBookIndex === 'function') {
+    ensureMultiBookIndex().catch(() => { });
+  }
+  if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+}
+
+// ---------- Library Buku untuk Copilot ----------
+function openCopilotLibrary() {
+  const modal = document.getElementById('modal-copilot-library');
+  if (!modal) return;
+  copilotLibraryTempSelection = new Set(copilotSelectedBookIds || []);
+  modal.classList.remove('hidden');
+  const searchEl = document.getElementById('copilot-library-search');
+  if (searchEl) searchEl.value = '';
+  updateCopilotLibraryInfo();
+  renderCopilotLibraryGrid();
+  refreshCopilotLibraryReadyMap().then(() => {
+    if (!modal.classList.contains('hidden')) renderCopilotLibraryGrid();
+  }).catch(() => { });
+  if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+}
+
+function closeCopilotLibrary() {
+  const modal = document.getElementById('modal-copilot-library');
+  if (modal) modal.classList.add('hidden');
+}
+
+async function refreshCopilotLibraryReadyMap() {
+  if (copilotLibraryManifestLoaded) return;
+  try {
+    const res = await fetch('/api/book-texts');
+    const cType = res.headers.get('content-type') || '';
+    if (res.ok && cType.includes('application/json')) {
+      const json = await res.json();
+      if (json && json.status === 'SUCCESS' && Array.isArray(json.data)) {
+        json.data.forEach(item => {
+          if (item && item.bookId) {
+            copilotLibraryReadyMap.set(String(item.bookId), {
+              hasText: item.hasText !== false,
+              ocrApplied: Boolean(item.ocrApplied)
+            });
+          }
+        });
+        applyBookMetadataFromManifestData(json.data);
+        copilotLibraryManifestLoaded = true;
+      }
+    }
+  } catch (e) { }
+}
+
+function filterCopilotLibrary() {
+  renderCopilotLibraryGrid();
+}
+
+function toggleCopilotLibraryBook(bookId) {
+  const id = String(bookId);
+  if (copilotLibraryTempSelection.has(id)) copilotLibraryTempSelection.delete(id);
+  else copilotLibraryTempSelection.add(id);
+  renderCopilotLibraryGrid();
+  updateCopilotLibraryInfo();
+}
+
+function selectAllCopilotLibraryBooks() {
+  copilotLibraryTempSelection.clear();
+  renderCopilotLibraryGrid();
+  updateCopilotLibraryInfo();
+}
+
+function updateCopilotLibraryInfo() {
+  const el = document.getElementById('copilot-library-selected-info');
+  if (!el) return;
+  const n = copilotLibraryTempSelection.size;
+  el.textContent = n === 0 ? 'Semua buku dipilih' : `${n} buku dipilih sebagai sumber`;
+}
+
+function renderCopilotLibraryGrid() {
+  const grid = document.getElementById('copilot-library-grid');
+  if (!grid) return;
+  const q = (document.getElementById('copilot-library-search')?.value || '').toLowerCase().trim();
+  const list = (bukuList || []).filter(b => {
+    if (!q) return true;
+    return String(b.nama || '').toLowerCase().includes(q) ||
+      String(b.mapel || b.kategori || '').toLowerCase().includes(q) ||
+      String(b.jenjang || '').toLowerCase().includes(q) ||
+      String(b.kelas || '').toLowerCase().includes(q);
+  });
+  if (!list.length) {
+    grid.innerHTML = '<div style="grid-column: 1/-1; text-align: center; padding: 28px; color: var(--text-muted); font-size: 13px;">Tidak ada buku yang cocok dengan pencarian.</div>';
+    return;
+  }
+  grid.innerHTML = list.map(b => {
+    const id = String(b.id || '');
+    const idEsc = id.replace(/"/g, '&quot;');
+    const isSelected = copilotLibraryTempSelection.has(id);
+    const readyInfo = copilotLibraryReadyMap.get(id);
+    const readyBadge = readyInfo
+      ? (readyInfo.hasText
+        ? '<span class="copilot-lib-badge ready">● Siap AI</span>'
+        : '<span class="copilot-lib-badge">Belum ada teks</span>')
+      : '<span class="copilot-lib-badge">Memuat...</span>';
+    const coverHtml = b.cover
+      ? `<img src="${b.cover}" alt="${String(b.nama || '').replace(/"/g, '&quot;')}" onerror="this.style.display='none';">`
+      : `<i data-lucide="book-open" style="width: 22px; height: 22px; color: #fff; opacity: 0.9;"></i>`;
+    const kategori = b.mapel || b.kategori || 'Umum';
+    const jenjang = b.jenjang || 'Kesetaraan';
+    const kelas = (b.kelas && b.kelas !== 'Semua Kelas') ? ` · ${b.kelas}` : '';
+    return `
+      <button type="button" class="copilot-library-row ${isSelected ? 'selected' : ''}"
+        data-book-id="${idEsc}" onclick="toggleCopilotLibraryBook(this.getAttribute('data-book-id'))">
+        <span class="copilot-library-thumb">${coverHtml}</span>
+        <span class="copilot-library-row-info">
+          <span class="copilot-library-row-title">${tutorEscapeHtml(b.nama || '-')}</span>
+          <span class="copilot-library-row-meta">${tutorEscapeHtml(kategori)} · ${tutorEscapeHtml(jenjang)}${tutorEscapeHtml(kelas)}</span>
+        </span>
+        <span class="copilot-library-row-right">
+          ${readyBadge}
+          <span class="copilot-library-row-check">${isSelected ? '✓' : ''}</span>
+        </span>
+      </button>
+    `;
+  }).join('');
+  if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+}
+
+function applyCopilotLibrarySelection() {
+  copilotSelectedBookIds = [...copilotLibraryTempSelection];
+  closeCopilotLibrary();
+  renderCopilotContextBar();
+  const label = copilotSelectedBookIds.length
+    ? `📚 Sumber belajar diatur ke ${copilotSelectedBookIds.length} buku terpilih. Silakan lanjut bertanya.`
+    : '📚 Sumber belajar diatur ke Semua Buku. Silakan bertanya materi apa saja.';
+  copilotChatMessages.push({ role: 'assistant', text: label, sources: [] });
+  renderCopilotChat();
+}
+
+function renderCopilotContextBar() {
+  const selected = Array.isArray(copilotSelectedBookIds) ? copilotSelectedBookIds : [];
+  let chipsHtml = '';
+  if (!selected.length) {
+    chipsHtml = `<span class="copilot-context-chip all"><i data-lucide="layers" style="width: 12px; height: 12px;"></i> Semua Sumber (buku + info sekolah + forum)</span>`;
+  } else {
+    const books = selected.map(id => (bukuList || []).find(b => String(b.id) === String(id)) || { id, nama: id });
+    const shown = books.slice(0, 4);
+    chipsHtml = shown.map(b => {
+      const name = String(b.nama || b.id);
+      const short = name.length > 24 ? name.slice(0, 24) + '…' : name;
+      return `<span class="copilot-context-chip">${tutorEscapeHtml(short)}
+        <button type="button" onclick="removeCopilotContextBook('${tutorEscapeHtml(String(b.id))}')" title="Hapus dari sumber">&times;</button>
+      </span>`;
+    }).join('') + (books.length > shown.length ? `<span class="copilot-context-chip">+${books.length - shown.length} buku</span>` : '') +
+      `<button type="button" class="copilot-context-reset" onclick="resetCopilotContextToAll()">Semua Buku</button>`;
+  }
+  ['copilot-context-chips', 'copilot-widget-context-chips'].forEach(id => {
+    const chips = document.getElementById(id);
+    if (chips) chips.innerHTML = chipsHtml;
+  });
+  ['copilot-question-input', 'copilot-widget-input'].forEach(id => {
+    const input = document.getElementById(id);
+    if (!input) return;
+    input.placeholder = selected.length
+      ? `Tanya materi dari ${selected.length} buku terpilih...`
+      : 'Tanya materi apa saja...';
+  });
+  if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+}
+
+function removeCopilotContextBook(bookId) {
+  copilotSelectedBookIds = (copilotSelectedBookIds || []).filter(id => String(id) !== String(bookId));
+  renderCopilotContextBar();
+}
+
+function resetCopilotContextToAll() {
+  copilotSelectedBookIds = [];
+  renderCopilotContextBar();
+}
+
+function resetCopilotChat() {
+  // Simpan percakapan saat ini ke Riwayat sebelum mulai chat baru
+  if (typeof archiveCurrentCopilotChat === 'function') archiveCurrentCopilotChat();
+  copilotChatMessages = [getCopilotGreetingMessage()];
+  saveCopilotChatCurrent();
+  renderCopilotChat();
+  const input = document.getElementById('copilot-question-input');
+  if (input) {
+    input.value = '';
+    autoResizeCopilotInput(input);
+    input.focus();
+  }
+}
+
+function handleCopilotInputKey(event) {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    copilotAskFromInput();
+  }
+}
+
+function autoResizeCopilotInput(el) {
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight, 140) + 'px';
+}
+
+function updateCopilotSendState() {
+  ['btn-copilot-send', 'btn-copilot-widget-send'].forEach(id => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.disabled = Boolean(copilotBusy);
+    btn.style.opacity = copilotBusy ? '0.55' : '1';
+  });
+}
+
+// ---------- Floating Chat Widget Copilot (di menu Materi & Buku Pelajaran) ----------
+let copilotWidgetOpen = false;
+
+function openCopilotWidget() {
+  const widget = document.getElementById('copilot-widget');
+  if (!widget) return;
+  if (typeof loadCopilotChatForCurrentUser === 'function') loadCopilotChatForCurrentUser();
+  widget.classList.remove('hidden');
+  copilotWidgetOpen = true;
+  const fab = document.getElementById('btn-copilot-floating');
+  if (fab) {
+    fab.classList.add('active');
+    fab.setAttribute('aria-expanded', 'true');
+    fab.style.display = 'none';
+  }
+  renderCopilotContextBar();
+  renderCopilotChat();
+  if (typeof ensureMultiBookIndex === 'function') ensureMultiBookIndex().catch(() => { });
+  setTimeout(() => {
+    const input = document.getElementById('copilot-widget-input');
+    if (input && window.innerWidth > 768) input.focus();
+  }, 120);
+  if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+}
+
+function closeCopilotWidget() {
+  const widget = document.getElementById('copilot-widget');
+  if (widget) widget.classList.add('hidden');
+  copilotWidgetOpen = false;
+  const fab = document.getElementById('btn-copilot-floating');
+  if (fab) {
+    fab.classList.remove('active');
+    fab.setAttribute('aria-expanded', 'false');
+    fab.style.display = '';
+  }
+}
+
+function toggleCopilotWidget() {
+  if (copilotWidgetOpen) closeCopilotWidget();
+  else openCopilotWidget();
+}
+
+async function copilotWidgetAskFromInput() {
+  if (copilotBusy) return;
+  const input = document.getElementById('copilot-widget-input');
+  if (!input) return;
+  const question = input.value.trim();
+  if (!question) return;
+  input.value = '';
+  autoResizeCopilotInput(input);
+  await copilotAsk(question);
+}
+
+function handleCopilotWidgetInputKey(event) {
+  if (event.key === 'Enter' && !event.shiftKey) {
+    event.preventDefault();
+    copilotWidgetAskFromInput();
+  }
+}
+
+async function mulaiBelajarBuku(bukuId, explicitStartPage = null, openTutorAfter = false) {
   const book = bukuList.find(b => String(b.id) === String(bukuId));
   if (!book) return;
 
-  // Nama siswa yang belajar
+  // Nama pengguna yang belajar (berlaku untuk semua peran akun)
   const studentName = currentUser ? currentUser.nama : "Peserta Didik Mandiri";
 
   // Cek riwayat baca dari backend / local storage
@@ -8657,8 +9040,10 @@ async function mulaiBelajarBuku(bukuId, explicitStartPage = null) {
   }).then(res => {
     if (res.isConfirmed) {
       launchReaderSession(book, studentName, lastSavedPage);
+      if (openTutorAfter) setTimeout(() => { if (typeof openTutorPanel === 'function') openTutorPanel(); }, 450);
     } else if (res.isDenied) {
       launchReaderSession(book, studentName, 1);
+      if (openTutorAfter) setTimeout(() => { if (typeof openTutorPanel === 'function') openTutorPanel(); }, 450);
     }
   });
 }
@@ -8734,6 +9119,9 @@ function launchReaderSession(book, studentName, initialPage = null, isResumed = 
       btnReaderSelesai.title = 'Tutup dan simpan riwayat belajar';
     }
   }
+
+  // Reset state Tutor Belajar AI Lokal untuk buku ini
+  if (typeof resetTutorForBook === 'function') resetTutorForBook(book);
 
   // Buka modal reader
   const modalReader = document.getElementById('modal-reader');
@@ -8913,6 +9301,10 @@ async function loadPdfDocument(book, startPage = 1) {
         renderCurrentPdfPage();
         updateReaderNavButtonStates();
         initPinchToZoomReader();
+        // Jika panel Tutor AI sudah terbuka lebih dulu, muat ulang indeks dengan PDF yang baru siap
+        if (typeof tutorPanelOpen !== 'undefined' && tutorPanelOpen && typeof ensureTutorIndex === 'function') {
+          ensureTutorIndex(book).catch(() => { });
+        }
       } else {
         // Fallback jika fetch arrayBuffer tidak dapat diakses
         console.warn('Tidak dapat memuat binary PDF, beralih ke preview viewer');
@@ -9218,6 +9610,7 @@ function navigasiHalamanBuku(step) {
   updateLogBelajarSession(activeBelajarSession);
   saveActiveBelajarSessionToStorage();
   updateReaderNavButtonStates();
+  if (typeof updateTutorNotePageMeta === 'function') updateTutorNotePageMeta();
 
   // 📖 Otomatis simpan last_page ke backend Node.js
   if (activeBelajarSession && activeBelajarSession.bukuId) {
@@ -9288,6 +9681,7 @@ function lompatHalamanBuku(val) {
   updateLogBelajarSession(activeBelajarSession);
   saveActiveBelajarSessionToStorage();
   updateReaderNavButtonStates();
+  if (typeof updateTutorNotePageMeta === 'function') updateTutorNotePageMeta();
 
   // 📖 Otomatis simpan last_page ke backend Node.js
   if (activeBelajarSession && activeBelajarSession.bukuId) {
@@ -9346,11 +9740,14 @@ function startLiveTimer() {
     const seconds = String(elapsedSeconds % 60).padStart(2, '0');
 
     if (timerEl) timerEl.textContent = `${hours}:${minutes}:${seconds}`;
+    const tutorClockEl = document.getElementById('tutor-study-clock');
+    if (tutorClockEl) tutorClockEl.textContent = `⏱️ ${hours}:${minutes}:${seconds}`;
 
     // Sinkronkan ke log dan storage setiap 10 detik
     if (elapsedSeconds % 10 === 0) {
       updateLogBelajarSession(activeBelajarSession);
       saveActiveBelajarSessionToStorage();
+      if (typeof updateTutorStudyMeta === 'function') updateTutorStudyMeta();
     }
   }, 1000);
 }
@@ -9367,7 +9764,7 @@ function closeReaderModal(triggerConfirm = true) {
     const persenSelesai = Math.min(100, Math.round((halTerbaca / totalHal) * 100));
 
     // 📖 Simpan halaman terakhir & durasi belajar ke backend / localStorage saat sesi ditutup/selesai
-    saveReadingHistoryBackend(session.bukuId, halTerbaca, totalHal, session.bukuJudul, '', durasiMnt);
+    saveReadingHistoryBackend(session.bukuId, halTerbaca, totalHal, session.bukuJudul, '', durasiMnt, session.durasiDetik || 0);
 
     // 🔔 Kirim Notifikasi Push Detail ke Admin & Super Admin saat siswa selesai belajar
     if (typeof sendAppPushNotification === 'function') {
@@ -9384,6 +9781,8 @@ function closeReaderModal(triggerConfirm = true) {
     activeBelajarSession = null;
     currentPdfDoc = null;
     saveActiveBelajarSessionToStorage(); // Menghapus key session dari storage
+    if (typeof closeTutorPanel === 'function') closeTutorPanel();
+    if (typeof resetTutorState === 'function') resetTutorState();
 
     const modalReader = document.getElementById('modal-reader');
     if (modalReader) modalReader.classList.add('hidden');
@@ -9402,6 +9801,8 @@ function closeReaderModal(triggerConfirm = true) {
   activeBelajarSession = null;
   currentPdfDoc = null;
   saveActiveBelajarSessionToStorage();
+  if (typeof closeTutorPanel === 'function') closeTutorPanel();
+  if (typeof resetTutorState === 'function') resetTutorState();
   const modalReader = document.getElementById('modal-reader');
   if (modalReader) modalReader.classList.add('hidden');
   renderBelajarLogTable();
@@ -9538,6 +9939,7 @@ function catatLogBelajarBaru(session) {
     tanggal: session.tanggal,
     jamMulai: session.jamMulai,
     namaSiswa: session.namaSiswa,
+    peran: currentUser ? currentUser.role : 'Siswa',
     bukuId: session.bukuId,
     bukuJudul: session.bukuJudul,
     halamanTerbaca: `Hal. 1 - ${session.halamanSekarang || 1}`,
@@ -9600,7 +10002,10 @@ function renderBelajarLogTable() {
     return `
       <tr>
         <td style="padding: 8px 6px; white-space: nowrap;"><small style="color: var(--text-muted);">${log.jamMulai || ''}</small><div style="font-size: 10.5px;">${log.tanggal || '-'}</div></td>
-        <td style="padding: 8px 6px;"><strong>${log.namaSiswa || 'Siswa'}</strong></td>
+        <td style="padding: 8px 6px;">
+          <strong>${log.namaSiswa || 'Siswa'}</strong>
+          ${log.peran ? `<div style="font-size: 10px; color: var(--text-muted);">${log.peran}</div>` : ''}
+        </td>
         <td style="padding: 8px 6px;">
           <div style="font-weight: 600; line-height: 1.25; margin-bottom: 2px;">${log.bukuJudul || '-'}</div>
           <span style="background: var(--surface-2); padding: 2px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; color: var(--primary-color); border: 1px solid var(--border-color);">${log.halamanTerbaca || 'Hal. 1'}</span>
@@ -9707,11 +10112,16 @@ function simpanBukuData() {
     return;
   }
 
+  let savedBook = null;
+  let autoProcessNeeded = false;
   if (id) {
     // Edit mode
     const idx = bukuList.findIndex(x => x.id === id);
     if (idx !== -1) {
+      const oldFile = bukuList[idx].file || '';
       bukuList[idx] = { ...bukuList[idx], nama, jenjang, kelas, kategori, mapel: kategori, totalHal, minProgress, minStudyMinutes, keterangan, file };
+      savedBook = bukuList[idx];
+      if (oldFile !== file) autoProcessNeeded = true;
     }
   } else {
     // Tambah baru
@@ -9730,6 +10140,8 @@ function simpanBukuData() {
       dibaca: 0
     };
     bukuList.unshift(newBook);
+    savedBook = newBook;
+    autoProcessNeeded = true;
   }
 
   saveBukuListToStorage();
@@ -9738,6 +10150,14 @@ function simpanBukuData() {
   updateBelajarStats();
   populateUjianSelectOptions();
   Swal.fire('Berhasil', 'Data buku pelajaran berhasil disimpan.', 'success');
+
+  // Buku baru / file berubah: otomatis ekstrak teks & OCR lokal untuk Tutor Belajar AI
+  if (autoProcessNeeded && savedBook) {
+    const bookToProcess = { ...savedBook };
+    setTimeout(() => {
+      if (typeof autoProcessSingleBook === 'function') autoProcessSingleBook(bookToProcess);
+    }, 500);
+  }
 }
 
 function hapusBuku(id) {
@@ -10188,6 +10608,10 @@ const DEFAULT_KEGIATAN = [
 ];
 
 let kegiatanList = [];
+let kegiatanCommentsList = [];
+let kegiatanCommentsLoaded = false;
+let activeKegiatanKomentarId = null;
+let kegiatanKomentarReplyTo = null;
 let kegiatanFilterActive = 'all';
 let kegiatanSearchKeyword = '';
 
@@ -10217,6 +10641,7 @@ async function loadKegiatanData() {
   kegiatanList = getStoredKegiatan();
   renderDashboardKegiatan();
   renderLandingKegiatan();
+  loadKegiatanCommentsData().catch(() => { });
 
   // 2. Tarik data terbaru dari Database Server / Google Sheets
   try {
@@ -10259,6 +10684,192 @@ function filterKegiatan(mode) {
 function handleSearchKegiatan(val) {
   kegiatanSearchKeyword = (val || '').toLowerCase().trim();
   renderDashboardKegiatan();
+}
+
+// ==================== KOMENTAR / TANYA JAWAB KEGIATAN ====================
+function formatKegiatanKomentarTime(iso) {
+  try {
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  } catch (e) { return ''; }
+}
+
+function getKegiatanCommentCount(kegiatanId) {
+  return (kegiatanCommentsList || []).filter(c => String(c.kegiatanId) === String(kegiatanId)).length;
+}
+
+async function loadKegiatanCommentsData() {
+  try {
+    const res = await fetch('/api/kegiatan-comments');
+    const cType = res.headers.get('content-type') || '';
+    if (!res.ok || !cType.includes('application/json')) return;
+    const json = await res.json();
+    if (json && json.status === 'SUCCESS' && Array.isArray(json.data)) {
+      kegiatanCommentsList = json.data;
+      kegiatanCommentsLoaded = true;
+      renderDashboardKegiatan();
+      if (activeKegiatanKomentarId) renderKegiatanKomentarList();
+    }
+  } catch (e) { }
+}
+
+function openKegiatanKomentarModal(kegiatanId) {
+  activeKegiatanKomentarId = String(kegiatanId);
+  kegiatanKomentarReplyTo = null;
+  const modal = document.getElementById('modal-kegiatan-komentar');
+  if (!modal) return;
+  const keg = (kegiatanList || []).find(k => String(k.id) === String(kegiatanId)) || {};
+  const titleEl = document.getElementById('kegiatan-komentar-title');
+  if (titleEl) {
+    titleEl.innerHTML = `<i data-lucide="message-circle" style="width: 19px; height: 19px; color: #7c3aed;"></i> Tanya Jawab: ${tutorEscapeHtml(keg.judul || 'Kegiatan')}`;
+  }
+  const metaEl = document.getElementById('kegiatan-komentar-meta');
+  if (metaEl) {
+    metaEl.textContent = [keg.tanggal || '-', keg.kategori || 'Kegiatan', keg.author ? `Oleh ${keg.author}` : ''].filter(Boolean).join(' · ');
+  }
+  const errorEl = document.getElementById('kegiatan-komentar-error');
+  if (errorEl) { errorEl.style.display = 'none'; errorEl.textContent = ''; }
+  modal.classList.remove('hidden');
+  cancelKegiatanKomentarReply();
+  renderKegiatanKomentarList();
+  loadKegiatanCommentsData().catch(() => { });
+  if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+}
+
+function closeKegiatanKomentarModal() {
+  const modal = document.getElementById('modal-kegiatan-komentar');
+  if (modal) modal.classList.add('hidden');
+  activeKegiatanKomentarId = null;
+  kegiatanKomentarReplyTo = null;
+}
+
+function setKegiatanKomentarReply(commentId) {
+  const item = (kegiatanCommentsList || []).find(c => String(c.id) === String(commentId));
+  if (!item) return;
+  kegiatanKomentarReplyTo = String(commentId);
+  const bar = document.getElementById('kegiatan-komentar-reply-bar');
+  const txt = document.getElementById('kegiatan-komentar-reply-text');
+  if (txt) txt.textContent = `Membalas ${item.userName || 'Pengguna'}: "${String(item.message || '').slice(0, 60)}${String(item.message || '').length > 60 ? '…' : ''}"`;
+  if (bar) bar.classList.remove('hidden');
+  const input = document.getElementById('kegiatan-komentar-input');
+  if (input) input.focus();
+}
+
+function cancelKegiatanKomentarReply() {
+  kegiatanKomentarReplyTo = null;
+  const bar = document.getElementById('kegiatan-komentar-reply-bar');
+  if (bar) bar.classList.add('hidden');
+}
+
+function renderKegiatanKomentarList() {
+  const box = document.getElementById('kegiatan-komentar-list');
+  if (!box) return;
+  if (!activeKegiatanKomentarId) { box.innerHTML = ''; return; }
+  const items = (kegiatanCommentsList || []).filter(c => String(c.kegiatanId) === String(activeKegiatanKomentarId));
+  const topComments = items
+    .filter(c => !c.parentId)
+    .slice()
+    .sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+
+  if (!topComments.length) {
+    box.innerHTML = '<div class="kegiatan-komentar-empty">Belum ada pertanyaan atau komentar untuk kegiatan ini.<br>Jadilah yang pertama bertanya kepada admin/tutor.</div>';
+    return;
+  }
+
+  const renderComment = (c, isReply, threadId) => {
+    const isAdminRole = c.userRole === 'Admin' || c.userRole === 'Super Admin';
+    const initials = String(c.userName || 'P').trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase() || 'P';
+    const canDelete = currentUser && (
+      currentUser.role === 'Admin' || currentUser.role === 'Super Admin' ||
+      String(c.userId || '') === String(getCurrentUserId())
+    );
+    const roleClass = isAdminRole ? ' admin' : '';
+    return `
+      <div class="kegiatan-komentar-item ${isAdminRole ? 'is-admin' : ''}">
+        <div class="kegiatan-komentar-avatar">${tutorEscapeHtml(initials)}</div>
+        <div class="kegiatan-komentar-body">
+          <div class="kegiatan-komentar-top">
+            <span class="kegiatan-komentar-name">${tutorEscapeHtml(c.userName || 'Pengguna')}</span>
+            ${c.userRole ? `<span class="kegiatan-komentar-role${roleClass}">${tutorEscapeHtml(c.userRole)}</span>` : ''}
+            <span class="kegiatan-komentar-time">${tutorEscapeHtml(formatKegiatanKomentarTime(c.createdAt))}</span>
+          </div>
+          <div class="kegiatan-komentar-text">${tutorEscapeHtml(c.message || '')}</div>
+          <div class="kegiatan-komentar-actions">
+            ${!isReply ? `<button type="button" onclick="setKegiatanKomentarReply(this.getAttribute('data-id'))" data-id="${tutorEscapeHtml(String(c.id || ''))}">Balas</button>` : ''}
+            ${canDelete ? `<button type="button" class="danger" onclick="deleteKegiatanKomentar(this.getAttribute('data-id'))" data-id="${tutorEscapeHtml(String(c.id || ''))}">Hapus</button>` : ''}
+          </div>
+        </div>
+      </div>
+    `;
+  };
+
+  box.innerHTML = topComments.map(c => {
+    const replies = items
+      .filter(r => String(r.parentId || '') === String(c.id))
+      .slice()
+      .sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+    return `<div class="kegiatan-komentar-thread">
+      ${renderComment(c, false, c.id)}
+      ${replies.length ? `<div class="kegiatan-komentar-replies">${replies.map(r => renderComment(r, true, c.id)).join('')}</div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+async function submitKegiatanKomentar() {
+  const input = document.getElementById('kegiatan-komentar-input');
+  const errorEl = document.getElementById('kegiatan-komentar-error');
+  if (!input || !activeKegiatanKomentarId) return;
+  const message = input.value.trim();
+  if (!message) return;
+  const keg = (kegiatanList || []).find(k => String(k.id) === String(activeKegiatanKomentarId)) || {};
+  if (errorEl) { errorEl.style.display = 'none'; errorEl.textContent = ''; }
+  try {
+    const res = await fetch('/api/kegiatan-comments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        kegiatanId: activeKegiatanKomentarId,
+        kegiatanJudul: keg.judul || '',
+        parentId: kegiatanKomentarReplyTo,
+        message,
+        userId: typeof getCurrentUserId === 'function' ? getCurrentUserId() : '',
+        userName: currentUser ? (currentUser.nama || 'Pengguna') : 'Pengguna',
+        userRole: currentUser ? (currentUser.role || '') : ''
+      })
+    });
+    const cType = res.headers.get('content-type') || '';
+    if (!res.ok || !cType.includes('application/json')) throw new Error('Gagal menyimpan komentar.');
+    const json = await res.json();
+    if (!json || json.status !== 'SUCCESS' || !json.data) throw new Error((json && json.message) || 'Gagal menyimpan komentar.');
+    kegiatanCommentsList.push(json.data);
+    input.value = '';
+    cancelKegiatanKomentarReply();
+    renderKegiatanKomentarList();
+    renderDashboardKegiatan();
+    multiExtraSourcesLoaded = false; // komentar baru ikut jadi sumber pengetahuan Copilot
+  } catch (err) {
+    if (errorEl) {
+      errorEl.textContent = err.message || 'Gagal mengirim komentar.';
+      errorEl.style.display = '';
+    }
+  }
+}
+
+async function deleteKegiatanKomentar(commentId) {
+  if (!commentId) return;
+  if (!window.confirm('Hapus komentar/pertanyaan ini beserta balasannya?')) return;
+  try {
+    const res = await fetch(`/api/kegiatan-comments/${encodeURIComponent(commentId)}`, { method: 'DELETE' });
+    const cType = res.headers.get('content-type') || '';
+    if (!res.ok || !cType.includes('application/json')) throw new Error('Gagal menghapus komentar.');
+    kegiatanCommentsList = (kegiatanCommentsList || []).filter(c => String(c.id) !== String(commentId) && String(c.parentId || '') !== String(commentId));
+    renderKegiatanKomentarList();
+    renderDashboardKegiatan();
+    multiExtraSourcesLoaded = false;
+  } catch (err) {
+    if (typeof Swal !== 'undefined') Swal.fire('Gagal', err.message || 'Gagal menghapus komentar.', 'error');
+  }
 }
 
 function renderDashboardKegiatan() {
@@ -10381,6 +10992,12 @@ function renderDashboardKegiatan() {
               </a>
             </div>
           ` : ''}
+          <div style="margin-top: 10px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <button type="button" class="btn btn-sm btn-outline" onclick="openKegiatanKomentarModal('${k.id}')"
+              style="font-size: 11.5px; padding: 5px 10px; display: inline-flex; align-items: center; gap: 5px; border-color: rgba(124, 58, 237, 0.35); color: #6d28d9; font-weight: 700;">
+              <i data-lucide="message-circle" style="width: 14px; height: 14px;"></i> Tanya / Komentar (${getKegiatanCommentCount(k.id)})
+            </button>
+          </div>
           ${actionButtons}
         </div>
       </div>
@@ -13128,3 +13745,1842 @@ window.shareActiveHtmlPageLink = shareActiveHtmlPageLink;
 window.openPublicHtmlPageById = openPublicHtmlPageById;
 
 
+
+// ==================== TUTOR BELAJAR AI LOKAL (TANPA API AI) ====================
+// Semua pemrosesan teks buku dilakukan di perangkat siswa memakai tutor-engine.js
+// (TF-IDF retrieval, ringkasan ekstraktif, kuis cloze). Tidak ada panggilan API AI.
+let tutorPanelOpen = false;
+let tutorActiveTab = 'tanya';
+let tutorBookTextCache = new Map();
+let tutorIndex = null;
+let tutorIndexBookId = null;
+let tutorIndexIsFallback = false;
+let tutorChatMessages = [];
+let tutorSummaryResult = null;
+let tutorQuizState = { questions: [], answers: {}, note: '' };
+let tutorNotesCache = [];
+
+function tutorEscapeHtml(str) {
+  return String(str === undefined || str === null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getTutorActiveBook() {
+  if (typeof activeBelajarSession !== 'undefined' && activeBelajarSession && activeBelajarSession.bukuId) {
+    return bukuList.find(b => String(b.id) === String(activeBelajarSession.bukuId)) || null;
+  }
+  return null;
+}
+
+function getTutorCurrentPage() {
+  if (typeof currentPdfDoc !== 'undefined' && currentPdfDoc) return currentPdfPage || 1;
+  if (typeof activeBelajarSession !== 'undefined' && activeBelajarSession) return activeBelajarSession.halamanSekarang || 1;
+  return 1;
+}
+
+// ---------- Override metadata buku dari hasil deteksi isi PDF (judul/mapel asli) ----------
+async function loadBookMetadataOverrides() {
+  try {
+    const res = await fetch('/api/book-texts');
+    const cType = res.headers.get('content-type') || '';
+    if (!res.ok || !cType.includes('application/json')) return;
+    const json = await res.json();
+    if (json && json.status === 'SUCCESS' && Array.isArray(json.data)) {
+      applyBookMetadataFromManifestData(json.data);
+    }
+  } catch (e) { }
+}
+
+function applyBookMetadataFromManifestData(list) {
+  if (!Array.isArray(list)) return;
+  let changed = false;
+  list.forEach(item => {
+    if (!item || !item.bookId) return;
+    const b = (bukuList || []).find(x => String(x.id) === String(item.bookId));
+    if (!b) return;
+    if (item.displayNama && b.nama !== item.displayNama) { b.nama = item.displayNama; changed = true; }
+    if (item.displayMapel && (b.mapel !== item.displayMapel || b.kategori !== item.displayMapel)) {
+      b.mapel = item.displayMapel;
+      b.kategori = item.displayMapel;
+      changed = true;
+    }
+    if (item.displayJenjang && b.jenjang !== item.displayJenjang) { b.jenjang = item.displayJenjang; changed = true; }
+    if (item.displayKelas && b.kelas !== item.displayKelas) { b.kelas = item.displayKelas; changed = true; }
+  });
+  if (!changed) return;
+  try { localStorage.setItem('ppdb_buku_list', JSON.stringify(bukuList)); } catch (e) { }
+  if (typeof renderBukuPopuler === 'function') renderBukuPopuler();
+  if (typeof renderBukuGrid === 'function') renderBukuGrid();
+  if (typeof populateUjianSelectOptions === 'function') populateUjianSelectOptions();
+  if (typeof updateBelajarStats === 'function') updateBelajarStats();
+  if (typeof renderCopilotContextBar === 'function') renderCopilotContextBar();
+  const libModal = document.getElementById('modal-copilot-library');
+  if (libModal && !libModal.classList.contains('hidden') && typeof renderCopilotLibraryGrid === 'function') {
+    renderCopilotLibraryGrid();
+  }
+}
+
+// ---------- Ambil / simpan teks buku dari cache terpusat (server) ----------
+async function tutorFetchBookTextsFromServer(book) {
+  if (!book || !book.id) return null;
+  try {
+    const res = await fetch(`/api/book-text/${encodeURIComponent(book.id)}`);
+    const cType = res.headers.get('content-type') || '';
+    if (!res.ok || !cType.includes('application/json')) return null;
+    const json = await res.json();
+    if (json && json.status === 'SUCCESS' && json.data && Array.isArray(json.data.pages) && json.data.pages.length) {
+      return json.data;
+    }
+  } catch (e) { }
+  return null;
+}
+
+async function tutorUploadBookTextsToServer(book, pages) {
+  if (!book || !book.id || !Array.isArray(pages) || !pages.length) return false;
+  try {
+    const res = await fetch(`/api/book-text/${encodeURIComponent(book.id)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        bookId: book.id,
+        nama: book.nama || '',
+        jenjang: book.jenjang || '',
+        mapel: book.mapel || book.kategori || '',
+        totalHal: book.totalHal || pages.length,
+        pages
+      })
+    });
+    return res.ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+// ---------- AUTO PROSES BUKU BARU (TEKS + OCR LOKAL) ----------
+function tutorGetDriveFileId(book) {
+  if (!book) return '';
+  const id = String(book.id || '').trim();
+  if (id && (id.length > 20 || !id.startsWith('BK-'))) return id;
+  const src = book.file || book.download || '';
+  const m = String(src).match(/\/d\/([a-zA-Z0-9_-]+)/) || String(src).match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  return m ? m[1] : '';
+}
+
+async function triggerServerBookExtraction(book) {
+  if (!book || !book.id) return false;
+  try {
+    const res = await fetch('/api/book-text/extract', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        book: {
+          id: book.id,
+          kode: book.kode || '',
+          nama: book.nama || '',
+          jenjang: book.jenjang || '',
+          kategori: book.kategori || book.mapel || '',
+          mapel: book.mapel || book.kategori || '',
+          totalHal: book.totalHal || 30,
+          file: book.file || book.download || ''
+        }
+      })
+    });
+    const cType = res.headers.get('content-type') || '';
+    if (res.ok && cType.includes('application/json')) {
+      const json = await res.json();
+      return !!(json && json.status === 'SUCCESS');
+    }
+  } catch (e) { }
+  return false;
+}
+
+async function tutorFetchPdfArrayBuffer(book) {
+  const fileId = tutorGetDriveFileId(book);
+  const urls = [];
+  if (fileId) urls.push(`/api/pdf-proxy?id=${encodeURIComponent(fileId)}`);
+  if (book.file && /^https?:\/\//i.test(book.file)) {
+    urls.push(`/api/pdf-proxy?url=${encodeURIComponent(book.file)}`);
+  }
+  for (const url of urls) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) continue;
+      const buf = await res.arrayBuffer();
+      const head = new Uint8Array(buf.slice(0, 5));
+      if (String.fromCharCode(...head) !== '%PDF-') continue;
+      return buf;
+    } catch (e) { }
+  }
+  return null;
+}
+
+async function tutorExtractBookTextInBrowser(book) {
+  if (!book || !book.id) return false;
+  if (typeof pdfjsLib === 'undefined') return false;
+  try {
+    const buf = await tutorFetchPdfArrayBuffer(book);
+    if (!buf) return false;
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+    const pages = [];
+    for (let p = 1; p <= pdf.numPages; p++) {
+      try {
+        const page = await pdf.getPage(p);
+        const content = await page.getTextContent();
+        pages.push({ page: p, text: tutorBuildPageTextFromItems(content.items) });
+      } catch (e) {
+        pages.push({ page: p, text: '' });
+      }
+      if (p % 3 === 0) await new Promise(r => setTimeout(r, 0));
+    }
+    try { await pdf.destroy(); } catch (e) { }
+
+    const textPages = pages.filter(p => (p.text || '').trim().length >= 25).length;
+    const totalChars = pages.reduce((acc, p) => acc + ((p.text || '').trim().length), 0);
+    const hasText = textPages >= 1 && totalChars >= 300;
+    if (!hasText) {
+      // PDF scan/gambar: minta server menjalankan OCR lokal
+      await triggerServerBookExtraction(book);
+      return false;
+    }
+    const key = String(book.id);
+    tutorBookTextCache.set(key, pages);
+    tutorIdbSaveBookTexts(key, pages);
+    await tutorUploadBookTextsToServer(book, pages);
+    console.log(`[auto-book-text] Teks buku "${book.nama || book.id}" berhasil dibuat & disimpan.`);
+    return true;
+  } catch (err) {
+    console.warn('[auto-book-text] Gagal ekstrak buku di browser:', err.message);
+    return false;
+  }
+}
+
+function getAutoBookAttemptedMap() {
+  try {
+    const raw = localStorage.getItem('ppdb_book_text_auto_attempted');
+    return raw ? (JSON.parse(raw) || {}) : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function markAutoBookAttempted(bookId) {
+  try {
+    const map = getAutoBookAttemptedMap();
+    map[String(bookId)] = Date.now();
+    // Batasi ukuran map
+    const keys = Object.keys(map);
+    if (keys.length > 300) {
+      keys.sort((a, b) => map[a] - map[b]);
+      keys.slice(0, keys.length - 200).forEach(k => delete map[k]);
+    }
+    localStorage.setItem('ppdb_book_text_auto_attempted', JSON.stringify(map));
+  } catch (e) { }
+}
+
+async function autoProcessSingleBook(book) {
+  if (!book || !book.id) return;
+  const bookId = String(book.id);
+  markAutoBookAttempted(bookId);
+  // Server lokal akan menjalankan ekstraksi + OCR lokal di latar belakang;
+  // jika endpoint server tidak tersedia (mis. Vercel), ekstrak teks PDF di browser lalu upload.
+  const handledByServer = await triggerServerBookExtraction(book);
+  if (handledByServer) return;
+  await tutorExtractBookTextInBrowser(book);
+}
+
+let tutorAutoProcessRunning = false;
+async function autoProcessNewBooks() {
+  if (tutorAutoProcessRunning) return;
+  if (!currentUser || !['Admin', 'Super Admin', 'Guru'].includes(currentUser.role)) return;
+  if (!Array.isArray(bukuList) || !bukuList.length) return;
+  if (typeof window === 'undefined' || !window.fetch) return;
+
+  tutorAutoProcessRunning = true;
+  try {
+    const res = await fetch('/api/book-texts');
+    const cType = res.headers.get('content-type') || '';
+    if (!res.ok || !cType.includes('application/json')) return;
+    const json = await res.json();
+    if (!json || json.status !== 'SUCCESS' || !Array.isArray(json.data)) return;
+
+    const manifestMap = new Map(json.data.map(item => [String(item.bookId), item]));
+    const attempted = getAutoBookAttemptedMap();
+    const now = Date.now();
+    const RETRY_MS = 6 * 60 * 60 * 1000;
+
+    const missingBooks = bukuList.filter(b => {
+      if (!b || !b.id) return false;
+      const id = String(b.id);
+      const entry = manifestMap.get(id);
+      if (entry && (entry.hasText || entry.ocrApplied)) return false;
+      const last = Number(attempted[id] || 0);
+      if (last && (now - last) < RETRY_MS) return false;
+      return true;
+    });
+
+    if (!missingBooks.length) return;
+    console.log(`[auto-book-text] Menemukan ${missingBooks.length} buku baru/belum punya teks. Memproses otomatis...`);
+    for (const book of missingBooks) {
+      markAutoBookAttempted(book.id);
+      const handledByServer = await triggerServerBookExtraction(book);
+      if (handledByServer) continue;
+      await tutorExtractBookTextInBrowser(book);
+    }
+  } catch (err) {
+    console.warn('[auto-book-text] Gagal memeriksa buku baru:', err.message);
+  } finally {
+    tutorAutoProcessRunning = false;
+  }
+}
+
+// ---------- Cache teks buku di IndexedDB ----------
+function tutorIdbGetBookTexts(bookId) {
+  return openDocIndexedDB().then(db => new Promise(resolve => {
+    if (!db || !db.objectStoreNames.contains('book_texts')) return resolve(null);
+    try {
+      const tx = db.transaction('book_texts', 'readonly');
+      const req = tx.objectStore('book_texts').get(String(bookId));
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    } catch (e) { resolve(null); }
+  }));
+}
+
+function tutorIdbSaveBookTexts(bookId, pages) {
+  return openDocIndexedDB().then(db => new Promise(resolve => {
+    if (!db || !db.objectStoreNames.contains('book_texts')) return resolve(false);
+    try {
+      const tx = db.transaction('book_texts', 'readwrite');
+      tx.objectStore('book_texts').put(pages, String(bookId));
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    } catch (e) { resolve(false); }
+  }));
+}
+
+function tutorCleanBoilerplateText(text) {
+  const lines = String(text || '')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map(l => l.trim())
+    .filter(l => {
+      if (!l) return false;
+      if (/^https?:\/\//i.test(l)) return false;
+      if (/^\d{1,2}\/\d{1,2}\/\d{2,4}\s+\d{1,2}[.:]\d{2}/.test(l)) return false;
+      if (/^\d+\s*\/\s*\d+$/.test(l)) return false;
+      if (/^(page|hal\.?|halaman)\s*\d+(\s*\/\s*\d+)?$/i.test(l)) return false;
+      return true;
+    });
+  return lines.join('\n').replace(/[ \t]{2,}/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function tutorBuildPageTextFromItems(items) {
+  let out = '';
+  (items || []).forEach(it => {
+    const str = it && it.str ? it.str : '';
+    if (!str) {
+      if (it && it.hasEOL) out += '\n';
+      return;
+    }
+    out += str;
+    if (it && it.hasEOL) out += '\n';
+    else out += ' ';
+  });
+  return tutorCleanBoilerplateText(
+    out
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/[ \t]{2,}/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+  );
+}
+
+async function tutorExtractAllPages(book, onProgress) {
+  const pages = [];
+  if (!currentPdfDoc || !currentPdfDoc.numPages) return pages;
+  const total = currentPdfDoc.numPages;
+  for (let p = 1; p <= total; p++) {
+    try {
+      const page = await currentPdfDoc.getPage(p);
+      const content = await page.getTextContent();
+      pages.push({ page: p, text: tutorBuildPageTextFromItems(content.items) });
+    } catch (e) {
+      pages.push({ page: p, text: '' });
+    }
+    if (typeof onProgress === 'function') onProgress(p, total);
+    // Beri kesempatan UI bernapas agar tidak membeku di HP
+    if (p % 3 === 0) await new Promise(r => setTimeout(r, 0));
+  }
+  return pages;
+}
+
+function tutorFallbackBookPages(book) {
+  const parts = [
+    `Judul modul: ${book.nama || '-'}`,
+    `Mata pelajaran: ${book.mapel || book.kategori || '-'}`,
+    `Jenjang: ${book.jenjang || '-'} ${book.kelas ? '· ' + book.kelas : ''}`,
+    book.keterangan ? `Keterangan modul: ${book.keterangan}` : '',
+    'Modul pembelajaran mandiri PKBM Aura Anugerah. Teks lengkap modul belum dapat diekstrak dari PDF, sehingga Tutor Lokal baru dapat membantu informasi modul.'
+  ].filter(Boolean);
+  return [{ page: 1, text: parts.join('. ') + '.' }];
+}
+
+function setTutorIndexStatus(text, stateClass) {
+  const el = document.getElementById('tutor-index-status');
+  if (!el) return;
+  el.textContent = text;
+  el.classList.remove('ready', 'busy');
+  if (stateClass) el.classList.add(stateClass);
+}
+
+async function ensureTutorIndex(book) {
+  if (!book) return null;
+  const key = String(book.id);
+  // Jika sebelumnya hanya memakai fallback info modul tapi PDF asli kini sudah termuat, coba baca ulang PDF
+  const canRetryWithPdf = tutorIndexIsFallback && currentPdfDoc && currentPdfDoc.numPages;
+  if (tutorIndex && tutorIndexBookId === key && !canRetryWithPdf) return tutorIndex;
+  tutorIndexIsFallback = false;
+
+  let pages = tutorBookTextCache.get(key) || null;
+  if (!pages) {
+    setTutorIndexStatus('Memuat materi...', 'busy');
+    pages = await tutorIdbGetBookTexts(key);
+    if (pages && pages.length) {
+      tutorBookTextCache.set(key, pages);
+    }
+  }
+
+  // Coba cache terpusat dari server (hasil ekstraksi semua buku sebelumnya)
+  if (!pages) {
+    const serverData = await tutorFetchBookTextsFromServer(book);
+    if (serverData && Array.isArray(serverData.pages) && serverData.pages.length) {
+      pages = serverData.pages;
+      tutorBookTextCache.set(key, pages);
+      tutorIdbSaveBookTexts(key, pages);
+    }
+  }
+
+  if (!pages) {
+    if (currentPdfDoc && currentPdfDoc.numPages) {
+      const total = currentPdfDoc.numPages;
+      setTutorIndexStatus(`Membaca buku 0/${total}...`, 'busy');
+      pages = await tutorExtractAllPages(book, (p, t) => {
+        if (p === t || p % 2 === 0) setTutorIndexStatus(`Membaca buku ${p}/${t}...`, 'busy');
+      });
+      const textPages = pages.filter(p => (p.text || '').trim().length >= 25).length;
+      const totalChars = pages.reduce((acc, p) => acc + ((p.text || '').trim().length), 0);
+      const hasAnyText = textPages >= 1 && totalChars >= 300;
+      if (hasAnyText) {
+        tutorBookTextCache.set(key, pages);
+        tutorIdbSaveBookTexts(key, pages);
+        // Bagikan hasil ekstraksi ke cache terpusat agar siswa lain tidak perlu ekstrak ulang
+        tutorUploadBookTextsToServer(book, pages);
+      } else {
+        tutorIndexIsFallback = true;
+        // PDF scan/gambar: kosongkan teks agar mesin tidak menjawab dari header/URL saja
+        pages = pages.map(p => ({ page: p.page, text: '' }));
+        setTutorIndexStatus('PDF scan gambar', '');
+      }
+    } else {
+      tutorIndexIsFallback = true;
+      pages = tutorFallbackBookPages(book);
+    }
+  }
+
+  if (!pages || !pages.length) pages = tutorFallbackBookPages(book);
+  if (typeof window.PKBM_TUTOR === 'undefined') {
+    setTutorIndexStatus('Mesin lokal belum siap', '');
+    return null;
+  }
+
+  tutorIndex = window.PKBM_TUTOR.buildIndex(pages);
+  tutorIndexBookId = key;
+
+  if (tutorIndex.hasText && !tutorIndexIsFallback) {
+    const textPages = pages.filter(p => (p.text || '').trim().length > 0).length;
+    setTutorIndexStatus(`Siap · ${textPages} hal`, 'ready');
+  } else if (!tutorIndex.hasText) {
+    setTutorIndexStatus('Teks PDF tidak terbaca', '');
+  } else if (tutorIndexIsFallback && currentPdfDoc) {
+    setTutorIndexStatus('Teks PDF tidak terbaca', '');
+  } else if (tutorIndexIsFallback) {
+    setTutorIndexStatus('Mode info modul', '');
+  }
+  return tutorIndex;
+}
+
+// ---------- State & Panel ----------
+function resetTutorState() {
+  tutorIndex = null;
+  tutorIndexBookId = null;
+  tutorIndexIsFallback = false;
+  tutorChatMessages = [];
+  tutorSummaryResult = null;
+  tutorQuizState = { questions: [], answers: {}, note: '' };
+  const chatEl = document.getElementById('tutor-chat-messages');
+  if (chatEl) chatEl.innerHTML = '';
+  const sumEl = document.getElementById('tutor-summary-result');
+  if (sumEl) sumEl.innerHTML = '<div class="tutor-empty-state">Pilih cakupan lalu tekan <b>Buat Ringkasan</b> untuk merangkum materi langsung dari isi buku.</div>';
+  const saveSumBtn = document.getElementById('btn-tutor-save-summary');
+  if (saveSumBtn) saveSumBtn.style.display = 'none';
+  const quizEl = document.getElementById('tutor-quiz-result');
+  if (quizEl) quizEl.innerHTML = '<div class="tutor-empty-state">Kuis otomatis dibuat dari kalimat penting pada buku. Pilih jawaban yang benar untuk melengkapi pernyataan.</div>';
+  const noteInput = document.getElementById('tutor-note-input');
+  if (noteInput) noteInput.value = '';
+  setTutorIndexStatus('Siap', '');
+}
+
+function resetTutorForBook(book) {
+  closeTutorPanel();
+  resetTutorState();
+  const nameEl = document.getElementById('tutor-book-name');
+  if (nameEl) nameEl.textContent = book ? book.nama : '-';
+  const clockEl = document.getElementById('tutor-study-clock');
+  if (clockEl) clockEl.textContent = '⏱️ 00:00:00';
+  switchTutorTab('tanya');
+  loadTutorNotes();
+  renderTutorNotes();
+  updateTutorStudyMeta();
+  updateTutorNotePageMeta();
+}
+
+function openTutorPanel() {
+  const panel = document.getElementById('reader-tutor-panel');
+  const overlay = document.getElementById('reader-tutor-overlay');
+  if (!panel) return;
+  const book = getTutorActiveBook();
+  if (!book) return;
+  panel.classList.remove('hidden');
+  if (overlay) overlay.classList.remove('hidden');
+  const btn = document.getElementById('btn-tutor-ai');
+  if (btn) btn.classList.add('active');
+  tutorPanelOpen = true;
+
+  const nameEl = document.getElementById('tutor-book-name');
+  if (nameEl) nameEl.textContent = book.nama;
+  updateTutorStudyMeta();
+  updateTutorNotePageMeta();
+  loadTutorNotes();
+  renderTutorNotes();
+
+  if (!tutorChatMessages.length) {
+    const nama = currentUser && currentUser.nama ? currentUser.nama : 'Pengguna';
+    const peran = currentUser && currentUser.role ? currentUser.role : 'Pengguna';
+    tutorChatMessages.push({
+      role: 'assistant',
+      text: `Halo ${nama} (${peran})! 👋 Saya Tutor Belajar AI Lokal untuk modul "${book.nama}". Semua proses berjalan di perangkat Anda tanpa API AI.\n\nAnda bisa bertanya isi materi, minta ringkasan, atau membuat kuis latihan. Waktu belajar Anda otomatis tercatat ke jam belajar.`,
+      sources: []
+    });
+    renderTutorChat();
+  }
+  ensureTutorIndex(book).catch(err => {
+    console.warn('Gagal menyiapkan indeks tutor:', err);
+    setTutorIndexStatus('Gagal memuat teks', '');
+  });
+  if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+}
+
+function closeTutorPanel() {
+  const panel = document.getElementById('reader-tutor-panel');
+  const overlay = document.getElementById('reader-tutor-overlay');
+  if (panel) panel.classList.add('hidden');
+  if (overlay) overlay.classList.add('hidden');
+  const btn = document.getElementById('btn-tutor-ai');
+  if (btn) btn.classList.remove('active');
+  tutorPanelOpen = false;
+}
+
+function toggleTutorPanel() {
+  if (tutorPanelOpen) closeTutorPanel();
+  else openTutorPanel();
+}
+
+function switchTutorTab(tab) {
+  tutorActiveTab = tab;
+  document.querySelectorAll('.tutor-tab').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-tutor-tab') === tab);
+  });
+  const panes = {
+    tanya: 'tutor-pane-tanya',
+    ringkas: 'tutor-pane-ringkas',
+    kuis: 'tutor-pane-kuis',
+    catatan: 'tutor-pane-catatan'
+  };
+  Object.keys(panes).forEach(key => {
+    const el = document.getElementById(panes[key]);
+    if (el) el.classList.toggle('hidden', key !== tab);
+  });
+  const inputBar = document.getElementById('tutor-input-bar');
+  if (inputBar) inputBar.style.display = tab === 'tanya' ? 'flex' : 'none';
+  if (tab === 'catatan') {
+    loadTutorNotes();
+    renderTutorNotes();
+  }
+  updateTutorNotePageMeta();
+}
+
+function updateTutorNotePageMeta() {
+  const el = document.getElementById('tutor-note-page');
+  if (el) el.textContent = String(getTutorCurrentPage());
+}
+
+function updateTutorStudyMeta() {
+  const book = getTutorActiveBook();
+  const el = document.getElementById('tutor-study-total');
+  if (!el) return;
+  if (!book) { el.textContent = '· 0 mnt'; return; }
+  const userId = getCurrentUserId();
+  const hist = (readingHistoriesList || []).find(h => String(h.user_id) === String(userId) && String(h.book_id) === String(book.id));
+  const savedMinutes = hist ? (parseInt(hist.study_minutes, 10) || 0) : 0;
+  const activeMinutes = (typeof activeBelajarSession !== 'undefined' && activeBelajarSession)
+    ? Math.floor((activeBelajarSession.durasiDetik || 0) / 60)
+    : 0;
+  el.textContent = `· ${savedMinutes + activeMinutes} mnt`;
+}
+
+// ---------- Chat Tanya Jawab ----------
+function buildTutorSourceChipHtml(source, usePopup) {
+  if (source && typeof source === 'object') {
+    const bookName = String(source.bookName || 'Buku');
+    const shortName = bookName.length > 24 ? bookName.slice(0, 24) + '…' : bookName;
+    const page = Number(source.page) || 1;
+    const clickHandler = usePopup
+      ? `openCopilotPreviewPopup(this.getAttribute('data-book-id'), this.getAttribute('data-book-name'), parseInt(this.getAttribute('data-page'),10)||1)`
+      : `tutorOpenSource(this.getAttribute('data-book-id'), this.getAttribute('data-book-name'), parseInt(this.getAttribute('data-page'),10)||1)`;
+    return `<button type="button" class="tutor-source-chip" data-book-id="${tutorEscapeHtml(source.bookId || '')}" data-book-name="${tutorEscapeHtml(bookName)}" data-page="${page}" onclick="${clickHandler}">📘 ${tutorEscapeHtml(shortName)} · Hal. ${page}</button>`;
+  }
+  const page = Number(source) || 1;
+  return `<button type="button" class="tutor-source-chip" onclick="tutorJumpToPage(${page})">📖 Hal. ${page}</button>`;
+}
+
+function buildCopilotSourceChipHtml(source) {
+  if (source && typeof source === 'object' && source.sourceType && source.sourceType !== 'book') {
+    const isInfo = source.sourceType === 'school_info';
+    const isForum = source.sourceType === 'forum';
+    const icon = isInfo ? '🏫' : isForum ? '💬' : '🗣️';
+    const label = source.sourceLabel
+      ? String(source.sourceLabel).slice(0, 34)
+      : (source.bookName || (isInfo ? 'Informasi Sekolah' : isForum ? 'Forum Tanya Jawab' : 'Tanya Jawab Kegiatan'));
+    return `<button type="button" class="tutor-source-chip" data-source-type="${tutorEscapeHtml(source.sourceType)}" data-book-id="${tutorEscapeHtml(String(source.bookId || ''))}" data-page="${Number(source.page) || 1}" onclick="openCopilotKnowledgeSource(this.getAttribute('data-source-type'), this.getAttribute('data-book-id'), parseInt(this.getAttribute('data-page'),10)||1)">${icon} ${tutorEscapeHtml(label)}</button>`;
+  }
+  return buildTutorSourceChipHtml(source, true);
+}
+
+function openCopilotKnowledgeSource(sourceType, bookId, page) {
+  if (sourceType === 'school_info') {
+    closeCopilotPreviewPopup();
+    closeCopilotWidget();
+    switchMobileTab('section-info-tk');
+  } else if (sourceType === 'forum') {
+    openCopilotHistory();
+  } else if (sourceType === 'kegiatan_comment') {
+    const kegId = String(bookId || '').replace(/^KEGIATAN-COMMENT-/, '');
+    closeCopilotPreviewPopup();
+    closeCopilotWidget();
+    switchMobileTab('section-kegiatan');
+    if (kegId) setTimeout(() => { openKegiatanKomentarModal(kegId); }, 350);
+  }
+}
+
+function renderTutorChat() {
+  const box = document.getElementById('tutor-chat-messages');
+  if (!box) return;
+  box.innerHTML = tutorChatMessages.map(m => {
+    if (m.role === 'user') {
+      return `<div class="tutor-msg user">${tutorEscapeHtml(m.text)}</div>`;
+    }
+    const sourcesHtml = (m.sources || []).length
+      ? `<div class="tutor-msg-assistant-sources">${m.sources.map(s => buildTutorSourceChipHtml(s, false)).join('')}</div>`
+      : '';
+    const suggHtml = (m.suggestions || []).length
+      ? `<div class="tutor-msg-assistant-sources">${m.suggestions.map(q => `<button type="button" class="tutor-suggestion-chip" data-suggestion="${tutorEscapeHtml(q)}" onclick="tutorQuickAsk(this.getAttribute('data-suggestion'))">${tutorEscapeHtml(q)}</button>`).join('')}</div>`
+      : '';
+    return `<div class="tutor-msg assistant">${tutorEscapeHtml(m.text)}${sourcesHtml}${suggHtml}</div>`;
+  }).join('');
+  box.scrollTop = box.scrollHeight;
+}
+
+async function tutorAskFromInput() {
+  const input = document.getElementById('tutor-question-input');
+  if (!input) return;
+  const question = input.value.trim();
+  if (!question) return;
+  input.value = '';
+  await tutorAsk(question);
+}
+
+async function tutorQuickAsk(question) {
+  await tutorAsk(question);
+}
+
+async function tutorAsk(question) {
+  const q = String(question || '').trim();
+  if (!q) return;
+  const book = getTutorActiveBook();
+  if (!book) return;
+  if (tutorActiveTab !== 'tanya') switchTutorTab('tanya');
+
+  const scope = document.getElementById('tutor-chat-scope')?.value || 'book';
+  tutorChatMessages.push({ role: 'user', text: q });
+  renderTutorChat();
+  setTutorIndexStatus(scope === 'all' ? 'Mencari di semua buku...' : 'Mencari di buku...', 'busy');
+  tutorChatMessages.push({
+    role: 'assistant',
+    text: scope === 'all' ? '⏳ Mencari penjelasan di semua buku...' : '⏳ Mencari jawaban di dalam buku...'
+  });
+  renderTutorChat();
+
+  try {
+    if (scope === 'all') {
+      const multiIdx = await ensureMultiBookIndex();
+      tutorChatMessages.pop();
+      if (!multiIdx || !multiIdx.hasText) {
+        tutorChatMessages.push({ role: 'assistant', text: 'Materi lintas buku belum tersedia. Pastikan buku sudah diproses teks/OCR-nya.', sources: [] });
+      } else {
+        const res = window.PKBM_TUTOR.answerMultiQuestion(multiIdx, q, {});
+        tutorChatMessages.push({
+          role: 'assistant',
+          text: res.answer,
+          sources: res.sources || [],
+          suggestions: res.suggestions || []
+        });
+      }
+    } else {
+      const idx = await ensureTutorIndex(book);
+      tutorChatMessages.pop();
+      if (!idx) {
+        tutorChatMessages.push({ role: 'assistant', text: 'Mesin Tutor Lokal belum siap. Coba muat ulang halaman lalu buka kembali buku ini.', sources: [] });
+      } else {
+        const res = window.PKBM_TUTOR.answerQuestion(idx, q, { currentPage: getTutorCurrentPage() });
+        tutorChatMessages.push({
+          role: 'assistant',
+          text: res.answer,
+          sources: res.sources || [],
+          suggestions: res.suggestions || []
+        });
+      }
+    }
+    if (typeof activeBelajarSession !== 'undefined' && activeBelajarSession) {
+      activeBelajarSession.tutorInteractions = (activeBelajarSession.tutorInteractions || 0) + 1;
+      saveActiveBelajarSessionToStorage();
+    }
+  } catch (err) {
+    tutorChatMessages.pop();
+    tutorChatMessages.push({ role: 'assistant', text: 'Terjadi kendala saat membaca teks buku di perangkat ini. Coba pindah halaman lalu tanya lagi.', sources: [] });
+    console.warn('Tutor lokal error:', err);
+  }
+  renderTutorChat();
+  const statusEl = document.getElementById('tutor-index-status');
+  if (statusEl && scope === 'all') {
+    const statusText = multiBookIndex && multiBookIndex.hasText ? getMultiIndexStatusLabel() : 'Teks buku belum tersedia';
+    setTutorIndexStatus(statusText, multiBookIndex && multiBookIndex.hasText ? 'ready' : '');
+  } else if (statusEl && tutorIndex && tutorIndex.hasText) {
+    const textPages = tutorIndex.pages.filter(p => (p.text || '').trim().length > 0).length;
+    setTutorIndexStatus(tutorIndexIsFallback && currentPdfDoc ? 'Teks PDF tidak terbaca' : `Siap · ${textPages} hal`, tutorIndexIsFallback ? '' : 'ready');
+  }
+}
+
+function tutorJumpToPage(page) {
+  const p = Math.max(1, parseInt(page, 10) || 1);
+  if (window.innerWidth <= 768) closeTutorPanel();
+  if (typeof currentPdfDoc !== 'undefined' && currentPdfDoc) {
+    const total = currentPdfDoc.numPages || p;
+    const clamped = Math.min(total, p);
+    currentPdfPage = clamped;
+    if (typeof activeBelajarSession !== 'undefined' && activeBelajarSession) {
+      activeBelajarSession.halamanSekarang = clamped;
+    }
+    const inp = document.getElementById('reader-page-input');
+    if (inp) inp.value = clamped;
+    queueRenderPage(clamped);
+    updateReaderNavButtonStates();
+    if (typeof activeBelajarSession !== 'undefined' && activeBelajarSession) {
+      updateLogBelajarSession(activeBelajarSession);
+      saveActiveBelajarSessionToStorage();
+      debouncedSaveReadingHistory(
+        activeBelajarSession.bukuId,
+        clamped,
+        activeBelajarSession.totalHalaman,
+        activeBelajarSession.bukuJudul
+      );
+    }
+  } else if (typeof lompatHalamanBuku === 'function') {
+    lompatHalamanBuku(p);
+  }
+  updateTutorNotePageMeta();
+  updateTutorStudyMeta();
+}
+
+// ---------- Ringkasan ----------
+async function tutorGenerateSummary() {
+  const book = getTutorActiveBook();
+  const resultBox = document.getElementById('tutor-summary-result');
+  const saveBtn = document.getElementById('btn-tutor-save-summary');
+  if (!book || !resultBox) return;
+  const scope = document.getElementById('tutor-scope-ringkas')?.value || 'page';
+  resultBox.innerHTML = '<div class="tutor-empty-state">Menyusun ringkasan dari isi buku...</div>';
+  if (saveBtn) saveBtn.style.display = 'none';
+  tutorSummaryResult = null;
+
+  try {
+    const idx = await ensureTutorIndex(book);
+    if (!idx || !idx.hasText) {
+      resultBox.innerHTML = '<div class="tutor-empty-state">Teks buku belum terbaca. Jika PDF berupa scan gambar, Tutor Lokal belum bisa merangkum isinya. Silakan gunakan tab Catatan untuk menulis rangkuman manual.</div>';
+      return;
+    }
+    const currentPage = getTutorCurrentPage();
+    let pages;
+    let usedScope = scope;
+    if (scope === 'all') {
+      pages = idx.pages.filter(p => (p.text || '').trim().length > 0).map(p => p.page);
+    } else {
+      pages = [currentPage];
+    }
+    let sum = window.PKBM_TUTOR.extractiveSummary(idx, pages, scope === 'all' ? 6 : 4);
+    if (!sum && scope === 'page') {
+      // Halaman kosong / kurang teks -> coba halaman lain terdekat
+      const fallbackPages = idx.pages
+        .filter(p => (p.text || '').trim().length > 0)
+        .map(p => p.page);
+      sum = window.PKBM_TUTOR.extractiveSummary(idx, fallbackPages, 4);
+      usedScope = 'all';
+    }
+    if (!sum || !sum.paragraphs.length) {
+      resultBox.innerHTML = '<div class="tutor-empty-state">Belum ada teks yang cukup pada halaman ini untuk dirangkum.</div>';
+      return;
+    }
+    const label = usedScope === 'all' ? 'Ringkasan Seluruh Buku' : `Ringkasan Halaman ${currentPage}`;
+    const keywordHtml = (sum.keywords || []).length
+      ? `<div class="tutor-keywords-wrap">${sum.keywords.map(k => `<span class="tutor-keyword-pill">${tutorEscapeHtml(k)}</span>`).join('')}</div>`
+      : '';
+    const sourceHtml = (sum.sources || []).length
+      ? `<div class="tutor-msg-assistant-sources" style="margin-top:10px;">${sum.sources.map(p => `<button type="button" class="tutor-source-chip" onclick="tutorJumpToPage(${Number(p)})">📖 Hal. ${Number(p)}</button>`).join('')}</div>`
+      : '';
+    resultBox.innerHTML = `
+      <div style="font-weight:800;margin-bottom:8px;color:var(--primary-color);">${tutorEscapeHtml(label)}</div>
+      <ul class="tutor-summary-points">${sum.paragraphs.map(p => `<li>${tutorEscapeHtml(p)}</li>`).join('')}</ul>
+      ${keywordHtml}
+      ${sourceHtml}
+    `;
+    tutorSummaryResult = { ...sum, scope: usedScope, page: currentPage, label };
+    if (saveBtn) saveBtn.style.display = 'inline-flex';
+    if (typeof activeBelajarSession !== 'undefined' && activeBelajarSession) {
+      activeBelajarSession.tutorInteractions = (activeBelajarSession.tutorInteractions || 0) + 1;
+      saveActiveBelajarSessionToStorage();
+    }
+  } catch (err) {
+    console.warn('Gagal membuat ringkasan lokal:', err);
+    resultBox.innerHTML = '<div class="tutor-empty-state">Gagal menyusun ringkasan. Coba pindah halaman lalu ulangi.</div>';
+  }
+}
+
+function tutorSaveSummaryToNote() {
+  if (!tutorSummaryResult) return;
+  const text = `Ringkasan ${tutorSummaryResult.label}:\n` +
+    (tutorSummaryResult.paragraphs || []).map(p => '• ' + p).join('\n') +
+    ((tutorSummaryResult.keywords || []).length ? `\n\nKata kunci: ${tutorSummaryResult.keywords.join(', ')}` : '');
+  addTutorNote(text, tutorSummaryResult.scope === 'all' ? 0 : tutorSummaryResult.page, 'Ringkasan');
+  switchTutorTab('catatan');
+}
+
+// ---------- Kuis ----------
+async function tutorGenerateQuiz() {
+  const book = getTutorActiveBook();
+  const resultBox = document.getElementById('tutor-quiz-result');
+  if (!book || !resultBox) return;
+  const scope = document.getElementById('tutor-scope-kuis')?.value || 'page';
+  const count = parseInt(document.getElementById('tutor-kuis-count')?.value || '5', 10) || 5;
+  resultBox.innerHTML = '<div class="tutor-empty-state">Menyiapkan soal latihan dari buku...</div>';
+  tutorQuizState = { questions: [], answers: {}, note: '' };
+
+  try {
+    const idx = await ensureTutorIndex(book);
+    if (!idx || !idx.hasText) {
+      resultBox.innerHTML = '<div class="tutor-empty-state">Teks buku belum terbaca sehingga kuis belum bisa dibuat.</div>';
+      return;
+    }
+    const currentPage = getTutorCurrentPage();
+    const allPages = idx.pages.filter(p => (p.text || '').trim().length > 0).map(p => p.page);
+    let questions = [];
+    let note = '';
+    if (scope === 'all') {
+      questions = window.PKBM_TUTOR.generateQuiz(idx, allPages, count, Date.now());
+    } else {
+      questions = window.PKBM_TUTOR.generateQuiz(idx, [currentPage], count, Date.now());
+      if (!questions.length && allPages.length) {
+        questions = window.PKBM_TUTOR.generateQuiz(idx, allPages, count, Date.now());
+        note = 'Halaman ini belum memiliki cukup teks untuk soal, jadi kuis dibuat dari halaman lain pada buku yang sama.';
+      }
+    }
+    if (!questions.length) {
+      resultBox.innerHTML = '<div class="tutor-empty-state">Belum cukup teks pada cakupan ini untuk membuat kuis. Coba pilih "Seluruh buku".</div>';
+      return;
+    }
+    tutorQuizState = { questions, answers: {}, note };
+    renderTutorQuiz();
+    if (typeof activeBelajarSession !== 'undefined' && activeBelajarSession) {
+      activeBelajarSession.tutorInteractions = (activeBelajarSession.tutorInteractions || 0) + 1;
+      saveActiveBelajarSessionToStorage();
+    }
+  } catch (err) {
+    console.warn('Gagal membuat kuis lokal:', err);
+    resultBox.innerHTML = '<div class="tutor-empty-state">Gagal membuat kuis. Coba lagi beberapa saat.</div>';
+  }
+}
+
+function renderTutorQuiz() {
+  const box = document.getElementById('tutor-quiz-result');
+  if (!box) return;
+  const questions = tutorQuizState.questions || [];
+  const answers = tutorQuizState.answers || {};
+  if (!questions.length) return;
+
+  let answeredCount = 0;
+  let correctCount = 0;
+  questions.forEach((q, i) => {
+    if (answers[i] !== undefined) {
+      answeredCount++;
+      if (answers[i] === q.correctIndex) correctCount++;
+    }
+  });
+
+  const noteHtml = tutorQuizState.note
+    ? `<div style="font-size:11.5px;color:var(--text-muted);margin-bottom:8px;">${tutorEscapeHtml(tutorQuizState.note)}</div>`
+    : '';
+  const scoreHtml = answeredCount > 0
+    ? `<div class="tutor-quiz-score">Skor sementara: ${correctCount} benar dari ${answeredCount} terjawab (total ${questions.length} soal)</div>`
+    : '';
+
+  const cardsHtml = questions.map((q, qi) => {
+    const ans = answers[qi];
+    const optionsHtml = q.options.map((opt, oi) => {
+      let cls = '';
+      if (ans !== undefined) {
+        if (oi === q.correctIndex) cls = ' correct';
+        else if (oi === ans) cls = ' wrong';
+      }
+      return `<button type="button" class="tutor-quiz-option${cls}" ${ans !== undefined ? 'disabled' : ''} onclick="tutorAnswerQuiz(${qi}, ${oi})">${String.fromCharCode(65 + oi)}. ${tutorEscapeHtml(opt)}</button>`;
+    }).join('');
+    const explanationHtml = ans !== undefined
+      ? `<div class="tutor-quiz-explanation">
+          ${ans === q.correctIndex ? '✅ Benar!' : `❌ Belum tepat. Jawaban benar: <b>${tutorEscapeHtml(q.options[q.correctIndex])}</b>.`}
+          <br>${tutorEscapeHtml(q.explanation)}
+          <button type="button" class="tutor-source-chip" onclick="tutorJumpToPage(${Number(q.page)})">📖 Hal. ${Number(q.page)}</button>
+        </div>`
+      : '';
+    return `<div class="tutor-quiz-card">
+      <div class="tutor-quiz-question">${qi + 1}. ${tutorEscapeHtml(q.question)}</div>
+      <div class="tutor-quiz-options">${optionsHtml}</div>
+      ${explanationHtml}
+    </div>`;
+  }).join('');
+
+  box.innerHTML = noteHtml + scoreHtml + cardsHtml;
+}
+
+function tutorAnswerQuiz(qi, oi) {
+  if (tutorQuizState.answers[qi] !== undefined) return;
+  tutorQuizState.answers[qi] = oi;
+  renderTutorQuiz();
+  if (typeof activeBelajarSession !== 'undefined' && activeBelajarSession) {
+    activeBelajarSession.tutorInteractions = (activeBelajarSession.tutorInteractions || 0) + 1;
+    saveActiveBelajarSessionToStorage();
+  }
+}
+
+// ---------- Catatan Belajar ----------
+function getTutorNotesKey() {
+  return `ppdb_catatan_belajar_${getCurrentUserId()}`;
+}
+
+function loadTutorNotes() {
+  try {
+    const raw = localStorage.getItem(getTutorNotesKey());
+    const parsed = raw ? JSON.parse(raw) : [];
+    tutorNotesCache = Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    tutorNotesCache = [];
+  }
+}
+
+function saveTutorNotesStorage() {
+  try {
+    localStorage.setItem(getTutorNotesKey(), JSON.stringify(tutorNotesCache.slice(0, 200)));
+  } catch (e) { }
+}
+
+function addTutorNote(text, page, kind) {
+  const clean = String(text || '').trim();
+  if (!clean) return;
+  const book = getTutorActiveBook();
+  loadTutorNotes();
+  const now = new Date();
+  tutorNotesCache.unshift({
+    id: 'NOTE-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+    bookId: book ? String(book.id) : '',
+    bookTitle: book ? book.nama : '',
+    page: Number(page) || 0,
+    kind: kind || 'Catatan',
+    text: clean,
+    createdAt: now.toISOString(),
+    createdAtLabel: now.toLocaleString('id-ID', {
+      day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
+    })
+  });
+  saveTutorNotesStorage();
+  renderTutorNotes();
+}
+
+function renderTutorNotes() {
+  const box = document.getElementById('tutor-notes-list');
+  if (!box) return;
+  if (!tutorNotesCache.length) {
+    box.innerHTML = '<div class="tutor-empty-state">Belum ada catatan belajar. Tulis catatan di halaman ini atau simpan ringkasan dari tab Ringkas.</div>';
+    return;
+  }
+  box.innerHTML = tutorNotesCache.map(n => `
+    <div class="tutor-note-card">
+      <div class="tutor-note-meta">
+        <span>${tutorEscapeHtml(n.kind || 'Catatan')}${n.page ? ` · Hal. ${Number(n.page)}` : ''} · ${tutorEscapeHtml(n.createdAtLabel || '')}</span>
+        <button type="button" class="tutor-note-delete" onclick="tutorDeleteNote('${tutorEscapeHtml(n.id)}')">Hapus</button>
+      </div>
+      ${n.bookTitle ? `<div style="font-weight:700;font-size:11px;margin-bottom:3px;color:var(--primary-color);">${tutorEscapeHtml(n.bookTitle)}</div>` : ''}
+      <div>${tutorEscapeHtml(n.text).replace(/\n/g, '<br>')}</div>
+    </div>
+  `).join('');
+}
+
+function tutorSaveManualNote() {
+  const input = document.getElementById('tutor-note-input');
+  if (!input) return;
+  const text = input.value.trim();
+  if (!text) return;
+  addTutorNote(text, getTutorCurrentPage(), 'Catatan');
+  input.value = '';
+}
+
+function tutorDeleteNote(noteId) {
+  loadTutorNotes();
+  tutorNotesCache = tutorNotesCache.filter(n => String(n.id) !== String(noteId));
+  saveTutorNotesStorage();
+  renderTutorNotes();
+}
+
+// ==================== COPILOT LINTAS SEMUA BUKU (MULTI-BOOK) ====================
+let multiBookIndex = null;
+let multiBookLoadingPromise = null;
+let multiBookPagesByBook = new Map();
+let multiBookIndexedIds = new Set();
+let multiExtraPages = [];
+let multiExtraSourcesLoaded = false;
+let copilotChatMessages = [];
+let copilotSelectedBookIds = [];
+let copilotLibraryTempSelection = new Set();
+let copilotLibraryReadyMap = new Map();
+let copilotLibraryManifestLoaded = false;
+let copilotBusy = false;
+let copilotChatLoadedUserId = null;
+let copilotSharedHistoryList = [];
+let copilotSharedHistoryMap = new Map();
+let copilotSharedHistoryLoaded = false;
+const COPILOT_ANSWER_ENGINE_VERSION = '2026-12-25-v7';
+
+// ---------- Cache & Riwayat Pertanyaan Bersama (Semua Pengguna) ----------
+async function findSharedCopilotAnswer(question, scopeIds) {
+  try {
+    const bookIdsParam = Array.isArray(scopeIds) && scopeIds.length ? scopeIds.map(String).sort().join(',') : '';
+    const url = `/api/copilot-history?match=1&q=${encodeURIComponent(question)}&bookIds=${encodeURIComponent(bookIdsParam)}&v=${encodeURIComponent(COPILOT_ANSWER_ENGINE_VERSION)}`;
+    const res = await fetch(url);
+    const cType = res.headers.get('content-type') || '';
+    if (!res.ok || !cType.includes('application/json')) return null;
+    const json = await res.json();
+    if (json && json.status === 'SUCCESS' && json.data && json.data.entry) return json.data;
+  } catch (e) { }
+  return null;
+}
+
+async function saveSharedCopilotAnswer(question, result, scopeIds) {
+  if (!question || !result || !result.answer || result.ok === false) return;
+  try {
+    const res = await fetch('/api/copilot-history', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question,
+        answer: result.answer,
+        sources: result.sources || [],
+        suggestions: result.suggestions || [],
+        keywords: result.keywords || [],
+        bookIds: Array.isArray(scopeIds) ? scopeIds : [],
+        userId: typeof getCurrentUserId === 'function' ? getCurrentUserId() : '',
+        userName: currentUser ? (currentUser.nama || '') : '',
+        userRole: currentUser ? (currentUser.role || '') : '',
+        engineVersion: COPILOT_ANSWER_ENGINE_VERSION
+      })
+    });
+    if (res.ok) multiExtraSourcesLoaded = false; // agar forum Q&A baru ikut jadi sumber berikutnya
+  } catch (e) { }
+}
+
+async function loadSharedCopilotHistoryForModal() {
+  try {
+    const res = await fetch('/api/copilot-history?limit=50');
+    const cType = res.headers.get('content-type') || '';
+    if (!res.ok || !cType.includes('application/json')) return;
+    const json = await res.json();
+    if (json && json.status === 'SUCCESS' && Array.isArray(json.data)) {
+      copilotSharedHistoryList = json.data;
+      copilotSharedHistoryMap = new Map(copilotSharedHistoryList.map(item => [String(item.id), item]));
+      copilotSharedHistoryLoaded = true;
+      renderCopilotHistoryList();
+    }
+  } catch (e) { }
+}
+
+function loadSharedCopilotHistoryIntoChat(entryId) {
+  const entry = copilotSharedHistoryMap.get(String(entryId));
+  if (!entry) return;
+  copilotChatMessages.push({ role: 'user', text: entry.question });
+  copilotChatMessages.push({
+    role: 'assistant',
+    text: `⚡ Jawaban dari riwayat pertanyaan sebelumnya${entry.lastUser && entry.lastUser.userName ? ` (${entry.lastUser.userName}${entry.lastUser.userRole ? ' · ' + entry.lastUser.userRole : ''})` : ''}:\n\n${entry.answer}`,
+    sources: entry.sources || [],
+    suggestions: entry.suggestions || []
+  });
+  saveCopilotChatCurrent();
+  renderCopilotChat();
+  closeCopilotHistory();
+}
+
+// ---------- Persistensi Riwayat Chat Copilot (per akun di perangkat ini) ----------
+function getCopilotChatStorageKey() {
+  return `ppdb_copilot_chat_${getCurrentUserId()}`;
+}
+
+function getCopilotHistoryStorageKey() {
+  return `ppdb_copilot_history_${getCurrentUserId()}`;
+}
+
+function sanitizeCopilotMessagesForStorage(list) {
+  return (Array.isArray(list) ? list : [])
+    .filter(m => m && (m.role === 'user' || m.role === 'assistant') && !String(m.text || '').startsWith('⏳'))
+    .map(m => ({
+      role: m.role,
+      text: String(m.text || ''),
+      sources: Array.isArray(m.sources) ? m.sources : [],
+      suggestions: Array.isArray(m.suggestions) ? m.suggestions : []
+    }));
+}
+
+function saveCopilotChatCurrent() {
+  try {
+    const clean = sanitizeCopilotMessagesForStorage(copilotChatMessages);
+    if (!clean.length) return;
+    localStorage.setItem(getCopilotChatStorageKey(), JSON.stringify(clean.slice(-120)));
+  } catch (e) { }
+}
+
+function loadCopilotChatForCurrentUser() {
+  const uid = getCurrentUserId();
+  if (copilotChatLoadedUserId === uid && copilotChatMessages.length) return;
+  copilotChatLoadedUserId = uid;
+  let saved = null;
+  try {
+    const raw = localStorage.getItem(getCopilotChatStorageKey());
+    saved = raw ? JSON.parse(raw) : null;
+  } catch (e) { saved = null; }
+  if (Array.isArray(saved) && saved.length) {
+    copilotChatMessages = saved;
+  } else {
+    copilotChatMessages = [getCopilotGreetingMessage()];
+  }
+  saveCopilotChatCurrent();
+}
+
+function getCopilotHistoryList() {
+  try {
+    const raw = localStorage.getItem(getCopilotHistoryStorageKey());
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveCopilotHistoryList(list) {
+  try {
+    localStorage.setItem(getCopilotHistoryStorageKey(), JSON.stringify((list || []).slice(0, 30)));
+  } catch (e) { }
+}
+
+function archiveCurrentCopilotChat() {
+  const clean = sanitizeCopilotMessagesForStorage(copilotChatMessages);
+  const firstUser = clean.find(m => m.role === 'user');
+  if (!firstUser) return;
+  const history = getCopilotHistoryList();
+  const now = new Date();
+  history.unshift({
+    id: 'CHAT-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+    title: String(firstUser.text).replace(/\s+/g, ' ').trim().slice(0, 80) || 'Percakapan',
+    questionCount: clean.filter(m => m.role === 'user').length,
+    updatedAt: now.toISOString(),
+    updatedAtLabel: now.toLocaleString('id-ID', {
+      day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'
+    }),
+    messages: clean
+  });
+  saveCopilotHistoryList(history);
+}
+
+function openCopilotHistory() {
+  const modal = document.getElementById('modal-copilot-history');
+  if (!modal) return;
+  renderCopilotHistoryList();
+  modal.classList.remove('hidden');
+  if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+  loadSharedCopilotHistoryForModal();
+}
+
+function closeCopilotHistory() {
+  const modal = document.getElementById('modal-copilot-history');
+  if (modal) modal.classList.add('hidden');
+}
+
+function renderCopilotHistoryList() {
+  const box = document.getElementById('copilot-history-list');
+  if (!box) return;
+  const list = getCopilotHistoryList();
+  const currentClean = sanitizeCopilotMessagesForStorage(copilotChatMessages);
+  const currentFirstUser = currentClean.find(m => m.role === 'user');
+  let html = '';
+  if (currentFirstUser) {
+    const currentQCount = currentClean.filter(m => m.role === 'user').length;
+    html += `
+      <div class="copilot-history-item active" role="button" tabindex="0" onclick="closeCopilotHistory()">
+        <div style="min-width: 0; flex: 1;">
+          <div class="copilot-history-item-title">● ${tutorEscapeHtml(String(currentFirstUser.text).slice(0, 80))}</div>
+          <div class="copilot-history-item-meta">Percakapan aktif · ${currentQCount} pertanyaan</div>
+        </div>
+      </div>
+    `;
+  }
+  if (!list.length && !html && !copilotSharedHistoryList.length) {
+    box.innerHTML = '<div class="copilot-history-empty">Belum ada riwayat percakapan.<br>Mulai bertanya, lalu klik <b>Chat Baru</b> untuk menyimpan percakapan ke riwayat.</div>';
+    return;
+  }
+  html += list.map(item => `
+    <div class="copilot-history-item" role="button" tabindex="0"
+      onclick="loadCopilotHistorySession(this.getAttribute('data-session-id'))"
+      data-session-id="${tutorEscapeHtml(item.id || '')}">
+      <div style="min-width: 0; flex: 1;">
+        <div class="copilot-history-item-title">${tutorEscapeHtml(item.title || 'Percakapan')}</div>
+        <div class="copilot-history-item-meta">${tutorEscapeHtml(item.updatedAtLabel || '')} · ${Number(item.questionCount) || 0} pertanyaan</div>
+      </div>
+      <button type="button" class="copilot-history-delete"
+        onclick="event.stopPropagation(); deleteCopilotHistorySession(this.getAttribute('data-session-id'))"
+        data-session-id="${tutorEscapeHtml(item.id || '')}">Hapus</button>
+    </div>
+  `).join('');
+
+  if (copilotSharedHistoryList.length) {
+    html += `<div class="copilot-history-section-label">Pertanyaan Semua Pengguna (cache jawaban bersama)</div>`;
+    html += copilotSharedHistoryList.map(item => {
+      const user = item.lastUser && item.lastUser.userName ? item.lastUser.userName : 'Pengguna';
+      const role = item.lastUser && item.lastUser.userRole ? ` (${item.lastUser.userRole})` : '';
+      const when = item.updatedAt ? new Date(item.updatedAt).toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+      const count = parseInt(item.askCount, 10) || 1;
+      return `
+        <div class="copilot-history-item shared" role="button" tabindex="0"
+          onclick="loadSharedCopilotHistoryIntoChat(this.getAttribute('data-shared-id'))"
+          data-shared-id="${tutorEscapeHtml(String(item.id || ''))}">
+          <div style="min-width: 0; flex: 1;">
+            <div class="copilot-history-item-title">${tutorEscapeHtml(item.question || 'Pertanyaan')}</div>
+            <div class="copilot-history-item-meta">${tutorEscapeHtml(user)}${tutorEscapeHtml(role)} · ${tutorEscapeHtml(when)} · ${count}× ditanyakan</div>
+          </div>
+          <span class="copilot-shared-arrow">›</span>
+        </div>
+      `;
+    }).join('');
+  }
+  box.innerHTML = html;
+}
+
+function loadCopilotHistorySession(sessionId) {
+  const list = getCopilotHistoryList();
+  const session = list.find(x => String(x.id) === String(sessionId));
+  if (!session || !Array.isArray(session.messages) || !session.messages.length) return;
+  // Simpan percakapan aktif saat ini bila ada isinya
+  const currentHasUser = sanitizeCopilotMessagesForStorage(copilotChatMessages).some(m => m.role === 'user');
+  const isSameSession = currentHasUser && JSON.stringify(sanitizeCopilotMessagesForStorage(copilotChatMessages)) === JSON.stringify(session.messages);
+  if (currentHasUser && !isSameSession) archiveCurrentCopilotChat();
+  copilotChatMessages = session.messages;
+  saveCopilotChatCurrent();
+  renderCopilotChat();
+  closeCopilotHistory();
+}
+
+function deleteCopilotHistorySession(sessionId) {
+  const list = getCopilotHistoryList().filter(x => String(x.id) !== String(sessionId));
+  saveCopilotHistoryList(list);
+  renderCopilotHistoryList();
+}
+
+function setCopilotIndexStatus(text, stateClass) {
+  ['copilot-index-status', 'copilot-widget-index-status'].forEach(id => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = text;
+    el.classList.remove('ready', 'busy');
+    if (stateClass) el.classList.add(stateClass);
+  });
+}
+
+function getMultiIndexStatusLabel() {
+  return `Siap · ${multiBookPagesByBook.size} buku + info/forum`;
+}
+
+// ---------- Sumber pengetahuan tambahan: Informasi Sekolah & Forum Tanya Jawab ----------
+function buildSchoolInfoKnowledgePages() {
+  const pages = [];
+  try {
+    const info = (typeof getStoredTKInfo === 'function') ? getStoredTKInfo() : null;
+    if (info && typeof info === 'object') {
+      const addInfo = (label, text) => {
+        const clean = String(text || '').replace(/\s+/g, ' ').trim();
+        if (!clean || clean.length < 4) return;
+        pages.push({
+          bookId: 'SOURCE-SCHOOL-INFO',
+          bookName: 'Informasi Sekolah PKBM',
+          mapel: 'Profil & Informasi Lembaga',
+          page: pages.length + 1,
+          sourceType: 'school_info',
+          sourceLabel: label,
+          text: `${label}: ${clean}`
+        });
+      };
+      addInfo('Nama Lembaga', [info.nama, info.instansi, info.satpen].filter(Boolean).join(' · '));
+      addInfo('NPSN & Legalitas', [info.npsn ? `NPSN ${info.npsn}` : '', info.keterangan].filter(Boolean).join(' · '));
+      addInfo('Alamat', [info.jalan, info.kecamatan, info.kabupaten, info.latlong ? `Koordinat: ${info.latlong}` : ''].filter(Boolean).join(', '));
+      addInfo('Visi', info.visi);
+      addInfo('Misi', info.misi);
+      addInfo('Deskripsi & Program', info.deskripsi);
+      addInfo('Kepala Sekolah', [info.kepala_sekolah, info.jabatan_kepala, info.nip_kepala].filter(Boolean).join(' · '));
+      addInfo('Kontak', [
+        info.telepon ? `Telepon: ${info.telepon}` : '',
+        info.wa ? `WhatsApp: ${info.wa}` : '',
+        info.email ? `Email: ${info.email}` : ''
+      ].filter(Boolean).join(' · '));
+    }
+
+    // Kegiatan / pengumuman sekolah dari cache lokal
+    let kegiatan = [];
+    try {
+      const raw = localStorage.getItem('ppdb_kegiatan_list');
+      if (raw) kegiatan = JSON.parse(raw) || [];
+    } catch (e) { }
+    if ((!Array.isArray(kegiatan) || !kegiatan.length) && typeof kegiatanList !== 'undefined' && Array.isArray(kegiatanList)) {
+      kegiatan = kegiatanList;
+    }
+    (Array.isArray(kegiatan) ? kegiatan : []).slice(0, 25).forEach((k, idx) => {
+      if (!k) return;
+      const text = `Kegiatan: ${k.judul || '-'}. Tanggal: ${k.tanggal || '-'}. Kategori: ${k.kategori || '-'}. ${k.deskripsi || ''}`.trim();
+      addInfo(`Kegiatan ${idx + 1}`, text);
+    });
+  } catch (e) { }
+  return pages;
+}
+
+async function buildForumQaKnowledgePages() {
+  const pages = [];
+  try {
+    const res = await fetch('/api/copilot-history?limit=100');
+    const cType = res.headers.get('content-type') || '';
+    if (!res.ok || !cType.includes('application/json')) return pages;
+    const json = await res.json();
+    const list = (json && json.status === 'SUCCESS' && Array.isArray(json.data)) ? json.data : [];
+    list.forEach(item => {
+      if (!item || !item.question || !item.answer) return;
+      const text = `Pertanyaan: ${item.question}. Jawaban: ${item.answer}`;
+      pages.push({
+        bookId: 'SOURCE-FORUM-QA',
+        bookName: 'Forum Tanya Jawab Pengguna',
+        mapel: 'Tanya Jawab Komunitas',
+        page: pages.length + 1,
+        sourceType: 'forum',
+        sourceLabel: String(item.question).slice(0, 70),
+        text
+      });
+    });
+  } catch (e) { }
+  return pages;
+}
+
+async function buildKegiatanCommentsKnowledgePages() {
+  const pages = [];
+  try {
+    const res = await fetch('/api/kegiatan-comments');
+    const cType = res.headers.get('content-type') || '';
+    if (!res.ok || !cType.includes('application/json')) return pages;
+    const json = await res.json();
+    const list = (json && json.status === 'SUCCESS' && Array.isArray(json.data)) ? json.data : [];
+    const byKegiatan = new Map();
+    list.forEach(c => {
+      if (!c || !c.kegiatanId) return;
+      const key = String(c.kegiatanId);
+      if (!byKegiatan.has(key)) byKegiatan.set(key, []);
+      byKegiatan.get(key).push(c);
+    });
+    for (const [kegId, items] of byKegiatan.entries()) {
+      const keg = (kegiatanList || []).find(k => String(k.id) === String(kegId)) || {};
+      const topComments = items.filter(c => !c.parentId).sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+      const title = keg.judul || (items[0] && items[0].kegiatanJudul) || 'Kegiatan';
+      topComments.forEach((c, idx) => {
+        const replies = items.filter(r => String(r.parentId || '') === String(c.id));
+        const repliesText = replies.map(r => `Balasan ${r.userName || 'Pengguna'} (${r.userRole || '-'}): ${r.message}`).join('. ');
+        const text = `Kegiatan: ${title}. Pertanyaan/Komentar dari ${c.userName || 'Pengguna'} (${c.userRole || '-'}): ${c.message}. ${repliesText ? repliesText + '.' : ''}`;
+        pages.push({
+          bookId: 'KEGIATAN-COMMENT-' + kegId,
+          bookName: 'Tanya Jawab Kegiatan: ' + title,
+          mapel: 'Warta & Kegiatan PKBM',
+          page: idx + 1,
+          sourceType: 'kegiatan_comment',
+          sourceLabel: String(c.message || '').slice(0, 60),
+          text
+        });
+      });
+    }
+  } catch (e) { }
+  return pages;
+}
+
+async function loadMultiExtraKnowledgePages() {
+  const schoolPages = buildSchoolInfoKnowledgePages();
+  const forumPages = await buildForumQaKnowledgePages();
+  const kegiatanCommentPages = await buildKegiatanCommentsKnowledgePages();
+  multiExtraPages = [...schoolPages, ...forumPages, ...kegiatanCommentPages];
+  multiExtraSourcesLoaded = true;
+  return multiExtraPages;
+}
+
+async function ensureMultiBookIndex() {
+  if (multiBookLoadingPromise) return multiBookLoadingPromise;
+  if (typeof window.PKBM_TUTOR === 'undefined') return null;
+
+  multiBookLoadingPromise = (async () => {
+    try {
+      setCopilotIndexStatus('Memuat daftar buku...', 'busy');
+      const res = await fetch('/api/book-texts');
+      const cType = res.headers.get('content-type') || '';
+      if (!res.ok || !cType.includes('application/json')) {
+        throw new Error('Cache teks buku belum tersedia di server.');
+      }
+      const json = await res.json();
+      const manifest = (json && json.status === 'SUCCESS' && Array.isArray(json.data)) ? json.data : [];
+      applyBookMetadataFromManifestData(manifest);
+      const usable = manifest.filter(x => x && x.bookId && x.hasText !== false && (Number(x.totalPages) || 0) > 0);
+
+      if (!usable.length) {
+        multiBookIndex = window.PKBM_TUTOR.buildIndex([]);
+        setCopilotIndexStatus('Belum ada teks buku', '');
+        return multiBookIndex;
+      }
+
+      const newEntries = usable.filter(x => !multiBookIndexedIds.has(String(x.bookId)));
+      if (!newEntries.length && multiBookIndex && multiExtraSourcesLoaded) {
+        setCopilotIndexStatus(getMultiIndexStatusLabel(), 'ready');
+        return multiBookIndex;
+      }
+
+      let done = 0;
+      for (const entry of newEntries) {
+        const id = String(entry.bookId);
+        done++;
+        setCopilotIndexStatus(`Memuat materi ${done}/${newEntries.length}...`, 'busy');
+
+        let pages = null;
+        try { pages = await tutorIdbGetBookTexts(id); } catch (e) { pages = null; }
+        if (!pages || !Array.isArray(pages) || !pages.length) {
+          const data = await tutorFetchBookTextsFromServer({ id });
+          if (data && Array.isArray(data.pages) && data.pages.length) {
+            pages = data.pages;
+            tutorIdbSaveBookTexts(id, pages);
+          }
+        }
+        multiBookIndexedIds.add(id);
+        if (!pages || !Array.isArray(pages) || !pages.length) continue;
+        const hasText = pages.some(p => String(p.text || '').trim().length >= 25);
+        if (!hasText) continue;
+        multiBookPagesByBook.set(id, { entry, pages });
+        if (done % 4 === 0) await new Promise(r => setTimeout(r, 0));
+      }
+
+      setCopilotIndexStatus('Menyusun indeks lintas buku...', 'busy');
+      await new Promise(r => setTimeout(r, 0));
+
+      const allPages = [];
+      for (const [id, item] of multiBookPagesByBook.entries()) {
+        const meta = item.entry;
+        const bookObj = (bukuList || []).find(b => String(b.id) === id);
+        const bookName = meta.displayNama || (bookObj && bookObj.nama) || meta.nama || 'Buku';
+        const mapel = meta.displayMapel || (bookObj && (bookObj.mapel || bookObj.kategori)) || meta.mapel || '';
+        const jenjang = meta.displayJenjang || (bookObj && bookObj.jenjang) || meta.jenjang || '';
+        for (const p of item.pages) {
+          if (!String(p.text || '').trim()) continue;
+          allPages.push({
+            bookId: id,
+            bookName,
+            mapel,
+            jenjang,
+            page: p.page,
+            text: p.text,
+            sourceType: 'book',
+            sourceLabel: ''
+          });
+        }
+      }
+
+      // Tambahkan sumber pengetahuan lain: Informasi Sekolah + Kegiatan + Forum Tanya Jawab
+      if (!multiExtraSourcesLoaded) {
+        setCopilotIndexStatus('Memuat info sekolah & forum...', 'busy');
+        await loadMultiExtraKnowledgePages();
+      }
+      for (const extra of multiExtraPages) {
+        if (!String(extra.text || '').trim()) continue;
+        allPages.push(extra);
+      }
+
+      multiBookIndex = window.PKBM_TUTOR.buildIndex(allPages);
+      if (multiBookIndex.hasText) {
+        setCopilotIndexStatus(getMultiIndexStatusLabel(), 'ready');
+      } else {
+        setCopilotIndexStatus('Teks buku belum tersedia', '');
+      }
+      return multiBookIndex;
+    } catch (err) {
+      console.warn('Gagal memuat indeks lintas buku:', err.message);
+      setCopilotIndexStatus('Cache teks belum tersedia', '');
+      return null;
+    } finally {
+      multiBookLoadingPromise = null;
+    }
+  })();
+
+  return multiBookLoadingPromise;
+}
+
+function renderCopilotChat() {
+  let lastSourceMsgIndex = -1;
+  copilotChatMessages.forEach((m, idx) => {
+    if (m.role === 'assistant' && Array.isArray(m.sources) && m.sources.some(s => s && typeof s === 'object' && s.bookId)) {
+      lastSourceMsgIndex = idx;
+    }
+  });
+
+  const html = copilotChatMessages.map((m, idx) => {
+    if (m.role === 'user') {
+      return `<div class="copilot-msg-row user"><div class="copilot-bubble user">${tutorEscapeHtml(m.text)}</div></div>`;
+    }
+    const sourcesHtml = (m.sources || []).length
+      ? `<div class="copilot-msg-sources">${m.sources.map(buildCopilotSourceChipHtml).join('')}</div>`
+      : '';
+    let previewsHtml = '';
+    if (idx === lastSourceMsgIndex) {
+      const seen = new Set();
+      const previewSources = [];
+      (m.sources || []).forEach(s => {
+        if (!s || typeof s !== 'object' || !s.bookId) return;
+        if (s.sourceType && s.sourceType !== 'book') return;
+        const key = `${s.bookId}|${s.page}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        previewSources.push(s);
+      });
+      const shown = previewSources.slice(0, 2);
+      if (shown.length) {
+        previewsHtml = `<div class="copilot-msg-previews">
+          ${shown.map(s => `<button type="button" class="copilot-page-preview"
+            data-book-id="${tutorEscapeHtml(String(s.bookId || ''))}"
+            data-book-name="${tutorEscapeHtml(String(s.bookName || ''))}"
+            data-page="${Number(s.page) || 1}"
+            onclick="openCopilotPreviewPopup(this.getAttribute('data-book-id'), this.getAttribute('data-book-name'), parseInt(this.getAttribute('data-page'),10)||1)"
+            title="Klik untuk melihat cuplikan halaman">
+            <span class="copilot-preview-loading">Hal. ${Number(s.page) || 1}</span>
+          </button>`).join('')}
+          <div class="copilot-preview-note">🖼️ Cuplikan halaman asli (klik untuk popup kecil)</div>
+        </div>`;
+      }
+    }
+    const suggHtml = (m.suggestions || []).length
+      ? `<div class="copilot-msg-sources">${m.suggestions.map(q => `<button type="button" class="tutor-suggestion-chip" data-copilot-suggestion="${tutorEscapeHtml(q)}" onclick="copilotQuickAsk(this.getAttribute('data-copilot-suggestion'))">${tutorEscapeHtml(q)}</button>`).join('')}</div>`
+      : '';
+    return `<div class="copilot-msg-row assistant">
+      <div class="copilot-msg-avatar"><i data-lucide="sparkles" style="width: 14px; height: 14px;"></i></div>
+      <div class="copilot-bubble assistant">${tutorEscapeHtml(m.text)}${sourcesHtml}${previewsHtml}${suggHtml}</div>
+    </div>`;
+  }).join('');
+
+  ['copilot-chat-messages', 'copilot-widget-messages'].forEach(id => {
+    const box = document.getElementById(id);
+    if (!box) return;
+    box.innerHTML = html;
+    box.scrollTop = box.scrollHeight;
+    hydrateCopilotPagePreviews(box);
+  });
+
+  const hasUserMessage = copilotChatMessages.some(m => m.role === 'user');
+  ['copilot-empty-suggestions', 'copilot-widget-suggestions'].forEach(id => {
+    const suggBox = document.getElementById(id);
+    if (suggBox) suggBox.style.display = hasUserMessage ? 'none' : '';
+  });
+  saveCopilotChatCurrent();
+  updateCopilotSendState();
+  if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+}
+
+// ---------- Cuplikan halaman asli buku (gambar/rumus dari PDF, bukan gambar buatan AI) ----------
+const pdfPreviewDocCache = new Map();
+const pdfPagePreviewDataUrlCache = new Map();
+
+async function tutorGetBookPdfDocForPreview(book) {
+  if (!book || typeof pdfjsLib === 'undefined') return null;
+  const key = String(book.id);
+  if (pdfPreviewDocCache.has(key)) return await pdfPreviewDocCache.get(key);
+  const promise = (async () => {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    const buf = await tutorFetchPdfArrayBuffer(book);
+    if (!buf) return null;
+    return await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+  })();
+  pdfPreviewDocCache.set(key, promise);
+  try {
+    const pdf = await promise;
+    if (!pdf) pdfPreviewDocCache.delete(key);
+    if (pdfPreviewDocCache.size > 4) {
+      const oldestKey = pdfPreviewDocCache.keys().next().value;
+      if (oldestKey && oldestKey !== key) pdfPreviewDocCache.delete(oldestKey);
+    }
+    return pdf;
+  } catch (e) {
+    pdfPreviewDocCache.delete(key);
+    return null;
+  }
+}
+
+async function getCopilotPagePreviewDataUrl(bookId, page) {
+  const safePage = Math.max(1, parseInt(page, 10) || 1);
+  const cacheKey = `${bookId}|${safePage}`;
+  if (pdfPagePreviewDataUrlCache.has(cacheKey)) return pdfPagePreviewDataUrlCache.get(cacheKey);
+  const book = (bukuList || []).find(b => String(b.id) === String(bookId)) || { id: bookId };
+  const pdf = await tutorGetBookPdfDocForPreview(book);
+  if (!pdf || safePage > pdf.numPages) return null;
+  const pageObj = await pdf.getPage(safePage);
+  const baseVp = pageObj.getViewport({ scale: 1 });
+  const targetWidth = 420;
+  const scale = Math.min(2.2, Math.max(0.5, targetWidth / (baseVp.width || 600)));
+  const viewport = pageObj.getViewport({ scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(viewport.width);
+  canvas.height = Math.ceil(viewport.height);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await pageObj.render({ canvasContext: ctx, viewport }).promise;
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.78);
+  pdfPagePreviewDataUrlCache.set(cacheKey, dataUrl);
+  return dataUrl;
+}
+
+async function loadCopilotPreviewElement(el) {
+  if (!el || el.classList.contains('loaded') || el.classList.contains('loading')) return;
+  const bookId = el.getAttribute('data-book-id');
+  const page = Math.max(1, parseInt(el.getAttribute('data-page'), 10) || 1);
+  el.classList.add('loading');
+  const dataUrl = await getCopilotPagePreviewDataUrl(bookId, page).catch(() => null);
+  el.classList.remove('loading');
+  if (!dataUrl) {
+    el.innerHTML = `<span class="copilot-preview-loading">Hal. ${page}</span>`;
+    el.classList.add('loaded');
+    return;
+  }
+  el.innerHTML = `<img src="${dataUrl}" alt="Cuplikan halaman ${page}" loading="lazy"><span class="copilot-preview-caption">Hal. ${page}</span>`;
+  el.classList.add('loaded');
+}
+
+// ---------- Popup kecil cuplikan halaman + arahan buka buku ----------
+let copilotPreviewPopupState = null;
+
+async function openCopilotPreviewPopup(bookId, bookName, page) {
+  const modal = document.getElementById('modal-copilot-preview');
+  if (!modal) return;
+  const safePage = Math.max(1, parseInt(page, 10) || 1);
+  const book = (bukuList || []).find(b => String(b.id) === String(bookId));
+  const title = book ? book.nama : (bookName || 'Buku');
+  const meta = book
+    ? `${book.mapel || book.kategori || 'Umum'} · ${book.jenjang || 'Kesetaraan'}${book.kelas && book.kelas !== 'Semua Kelas' ? ' · ' + book.kelas : ''}`
+    : '';
+  copilotPreviewPopupState = { bookId, bookName: title, page: safePage };
+  document.getElementById('copilot-preview-book-title').textContent = title;
+  document.getElementById('copilot-preview-book-meta').textContent = `Hal. ${safePage}${meta ? ' · ' + meta : ''}`;
+  document.getElementById('copilot-preview-open-page').textContent = String(safePage);
+  const imgBox = document.getElementById('copilot-preview-popup-image');
+  imgBox.innerHTML = '<span class="copilot-preview-loading">Memuat cuplikan halaman...</span>';
+  modal.classList.remove('hidden');
+  if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+  const dataUrl = await getCopilotPagePreviewDataUrl(bookId, safePage).catch(() => null);
+  if (!copilotPreviewPopupState || copilotPreviewPopupState.bookId !== bookId || copilotPreviewPopupState.page !== safePage) return;
+  if (dataUrl) {
+    imgBox.innerHTML = `<img src="${dataUrl}" alt="Cuplikan halaman ${safePage}">`;
+  } else {
+    imgBox.innerHTML = '<span class="copilot-preview-loading">Cuplikan halaman tidak tersedia.</span>';
+  }
+}
+
+function closeCopilotPreviewPopup() {
+  const modal = document.getElementById('modal-copilot-preview');
+  if (modal) modal.classList.add('hidden');
+  copilotPreviewPopupState = null;
+}
+
+function openBookFromCopilotPreview() {
+  const state = copilotPreviewPopupState;
+  if (!state) return;
+  closeCopilotPreviewPopup();
+  openCopilotSource(state.bookId, state.page);
+}
+
+function hydrateCopilotPagePreviews(root) {
+  if (!root) return;
+  const els = root.querySelectorAll('.copilot-page-preview:not(.loaded):not(.loading)');
+  els.forEach(el => {
+    loadCopilotPreviewElement(el).catch(() => {
+      el.classList.remove('loading');
+      el.classList.add('loaded');
+      el.innerHTML = `<span class="copilot-preview-loading">Cuplikan gagal dimuat</span>`;
+    });
+  });
+}
+
+async function copilotAskFromInput() {
+  if (copilotBusy) return;
+  const input = document.getElementById('copilot-question-input');
+  if (!input) return;
+  const question = input.value.trim();
+  if (!question) return;
+  input.value = '';
+  autoResizeCopilotInput(input);
+  await copilotAsk(question);
+}
+
+async function copilotQuickAsk(question) {
+  if (copilotBusy) return;
+  await copilotAsk(question);
+}
+
+async function copilotAsk(question) {
+  const q = String(question || '').trim();
+  if (!q || copilotBusy) return;
+  copilotBusy = true;
+  const scopeIds = Array.isArray(copilotSelectedBookIds) && copilotSelectedBookIds.length
+    ? [...copilotSelectedBookIds]
+    : null;
+  copilotChatMessages.push({ role: 'user', text: q });
+  renderCopilotChat();
+  setCopilotIndexStatus('Mencari di buku...', 'busy');
+  copilotChatMessages.push({ role: 'assistant', text: '⏳ Mencari penjelasan di buku-buku...' });
+  renderCopilotChat();
+
+  try {
+    // 1) Cek cache pertanyaan semua pengguna terlebih dulu (jawaban instan jika pernah ditanyakan)
+    const sharedMatch = await findSharedCopilotAnswer(q, scopeIds);
+    if (sharedMatch && sharedMatch.entry && sharedMatch.entry.answer) {
+      const entry = sharedMatch.entry;
+      const askCount = parseInt(entry.askCount, 10) || 1;
+      const note = `⚡ Dijawab cepat dari riwayat pertanyaan yang sama (${askCount > 1 ? askCount + '× ditanyakan' : 'pernah dijawab'} sebelumnya).`;
+      copilotChatMessages.pop();
+      copilotChatMessages.push({
+        role: 'assistant',
+        text: `${note}\n\n${entry.answer}`,
+        sources: entry.sources || [],
+        suggestions: entry.suggestions || []
+      });
+      // Catat bahwa pertanyaan ini dipakai lagi (tambah askCount)
+      saveSharedCopilotAnswer(q, entry, scopeIds);
+    } else {
+      const idx = await ensureMultiBookIndex();
+      copilotChatMessages.pop();
+      if (!idx || !idx.hasText) {
+        copilotChatMessages.push({
+          role: 'assistant',
+          text: 'Materi lintas buku belum tersedia. Pastikan buku sudah diproses teks/OCR-nya di server.',
+          sources: []
+        });
+      } else {
+        const res = window.PKBM_TUTOR.answerMultiQuestion(idx, q, { bookIds: scopeIds });
+        copilotChatMessages.push({
+          role: 'assistant',
+          text: res.answer,
+          sources: res.sources || [],
+          suggestions: res.suggestions || []
+        });
+        // Simpan ke riwayat bersama agar pertanyaan sama dari pengguna lain bisa dijawab cepat
+        if (res.ok) saveSharedCopilotAnswer(q, res, scopeIds);
+      }
+    }
+  } catch (err) {
+    copilotChatMessages.pop();
+    copilotChatMessages.push({
+      role: 'assistant',
+      text: 'Terjadi kendala saat mencari di buku-buku. Coba lagi beberapa saat.',
+      sources: []
+    });
+    console.warn('Copilot multi-book error:', err);
+  }
+  copilotBusy = false;
+  renderCopilotChat();
+  if (multiBookIndex && multiBookIndex.hasText) {
+    setCopilotIndexStatus(getMultiIndexStatusLabel(), 'ready');
+  }
+  const activeInputId = (typeof copilotWidgetOpen !== 'undefined' && copilotWidgetOpen) ? 'copilot-widget-input' : 'copilot-question-input';
+  const input = document.getElementById(activeInputId);
+  if (input && window.innerWidth > 768) input.focus();
+}
+
+async function openCopilotSource(bookId, page) {
+  const book = (bukuList || []).find(b => String(b.id) === String(bookId) || String(b.kode || '') === String(bookId));
+  if (!book) {
+    Swal.fire('Info', 'Buku sumber tidak ditemukan di katalog.', 'info');
+    return;
+  }
+  const targetPage = Math.max(1, parseInt(page, 10) || 1);
+  const userName = currentUser ? currentUser.nama : 'Peserta Didik Mandiri';
+  let savedHistory = null;
+  try { savedHistory = await fetchBookReadingHistory(book.id); } catch (e) { }
+  const startPage = targetPage || (savedHistory ? parseInt(savedHistory.last_page, 10) || 1 : 1);
+  launchReaderSession(book, userName, startPage);
+}
+
+function tutorOpenSource(bookId, bookName, page) {
+  const targetPage = Math.max(1, parseInt(page, 10) || 1);
+  const activeBook = getTutorActiveBook();
+  if (!bookId || (activeBook && String(activeBook.id) === String(bookId))) {
+    tutorJumpToPage(targetPage);
+    return;
+  }
+  const book = (bukuList || []).find(b => String(b.id) === String(bookId));
+  if (!book) {
+    Swal.fire('Info', `Buku "${bookName || bookId}" tidak ditemukan di katalog.`, 'info');
+    return;
+  }
+  closeReaderModal(false);
+  setTimeout(() => {
+    const userName = currentUser ? currentUser.nama : 'Peserta Didik Mandiri';
+    launchReaderSession(book, userName, targetPage);
+    setTimeout(() => {
+      if (typeof openTutorPanel === 'function') openTutorPanel();
+    }, 450);
+  }, 220);
+}

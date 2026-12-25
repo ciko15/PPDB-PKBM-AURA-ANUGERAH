@@ -4,6 +4,8 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
+import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { GoogleSpreadsheet } from 'google-spreadsheet';
 import { JWT } from 'google-auth-library';
@@ -858,6 +860,13 @@ async function handleGetBuku() {
 async function handleSaveBukuBatch(bukuList) {
   if (!Array.isArray(bukuList)) throw new Error('Daftar buku harus berupa array.');
   const sheet = await getSheet('Buku');
+  const oldRows = await sheet.getRows();
+  const oldBookMap = new Map();
+  oldRows.forEach(r => {
+    const id = String(r.get('ID') || '').trim();
+    if (id) oldBookMap.set(id, String(r.get('File') || '').trim());
+  });
+
   await sheet.clearRows();
   const now = new Date().toISOString();
 
@@ -875,6 +884,21 @@ async function handleSaveBukuBatch(bukuList) {
       'Updated_At': now
     });
   }
+
+  // Jika sebelumnya sudah ada data buku, otomatis proses teks/OCR untuk buku yang baru ditambah/diubah file-nya
+  if (oldBookMap.size > 0) {
+    for (const b of bukuList) {
+      const id = String(b.id || '').trim();
+      if (!id) continue;
+      const fileNow = String(b.file || '').trim();
+      const isNewBook = !oldBookMap.has(id);
+      const fileChanged = !isNewBook && oldBookMap.get(id) !== fileNow;
+      if (isNewBook || fileChanged) {
+        try { triggerAutoExtractBookText(b); } catch (e) { }
+      }
+    }
+  }
+
   return { message: `${bukuList.length} buku berhasil disinkronkan.` };
 }
 
@@ -1274,7 +1298,10 @@ function saveReadingHistories(histories) {
 // 1. Simpan / perbarui riwayat baca buku
 app.post('/api/reading-history', (req, res) => {
   try {
-    const { user_id, userId, book_id, bookId, last_page, lastPage, total_pages, totalPages, book_title, bookTitle, cover } = req.body;
+    const {
+      user_id, userId, book_id, bookId, last_page, lastPage, total_pages, totalPages,
+      book_title, bookTitle, cover, addedMinutes, studyMinutes, added_seconds, durationSeconds
+    } = req.body;
     const finalUserId = String(user_id || userId || 'guest').trim();
     const finalBookId = String(book_id || bookId || '').trim();
     const finalPage = parseInt(last_page || lastPage || 1, 10);
@@ -1284,6 +1311,15 @@ app.post('/api/reading-history', (req, res) => {
     if (!finalBookId) {
       return res.status(400).json({ status: 'ERROR', message: 'book_id wajib diisi' });
     }
+
+    // Akumulasi jam belajar (menit & detik) yang dikirim dari sesi baca/tutor siswa
+    const rawSeconds = parseInt(added_seconds !== undefined ? added_seconds : (durationSeconds || 0), 10) || 0;
+    let addMinutes = parseInt(addedMinutes !== undefined ? addedMinutes : (studyMinutes || 0), 10) || 0;
+    if (addMinutes < 0) addMinutes = 0;
+    if (addMinutes === 0 && rawSeconds > 0) addMinutes = Math.ceil(rawSeconds / 60);
+    const addSeconds = rawSeconds > 0
+      ? Math.max(0, rawSeconds)
+      : (addMinutes > 0 ? addMinutes * 60 : 0);
 
     const histories = getStoredReadingHistories();
     const nowIso = new Date().toISOString();
@@ -1297,6 +1333,16 @@ app.post('/api/reading-history', (req, res) => {
       if (finalTotal) histories[existingIndex].total_pages = finalTotal;
       if (finalTitle) histories[existingIndex].book_title = finalTitle;
       if (cover) histories[existingIndex].cover = cover;
+      if (addMinutes > 0) {
+        histories[existingIndex].study_minutes = (parseInt(histories[existingIndex].study_minutes, 10) || 0) + addMinutes;
+        histories[existingIndex].last_study_at = nowIso;
+      }
+      if (addSeconds > 0) {
+        const baseSec = histories[existingIndex].study_seconds !== undefined
+          ? (parseInt(histories[existingIndex].study_seconds, 10) || 0)
+          : ((parseInt(histories[existingIndex].study_minutes, 10) || 0) * 60 - addMinutes * 60);
+        histories[existingIndex].study_seconds = Math.max(0, baseSec) + addSeconds;
+      }
       histories[existingIndex].updated_at = nowIso;
       savedRecord = histories[existingIndex];
     } else {
@@ -1308,6 +1354,9 @@ app.post('/api/reading-history', (req, res) => {
         total_pages: finalTotal,
         book_title: finalTitle,
         cover: cover || '',
+        study_minutes: addMinutes,
+        study_seconds: addSeconds,
+        last_study_at: addMinutes > 0 ? nowIso : null,
         created_at: nowIso,
         updated_at: nowIso
       };
@@ -1350,6 +1399,469 @@ app.get('/api/reading-history/:userId', (req, res) => {
   } catch (err) {
     console.error('Error get reading history:', err.message);
     res.status(500).json({ status: 'ERROR', message: err.message });
+  }
+});
+
+// ==================== KOMENTAR / TANYA JAWAB KEGIATAN (SEMUA PENGGUNA) ====================
+const KEGIATAN_COMMENTS_FILE = path.join(__dirname, 'server', 'data', 'kegiatan_comments.json');
+
+function getStoredKegiatanComments() {
+  try {
+    if (fs.existsSync(KEGIATAN_COMMENTS_FILE)) {
+      const data = JSON.parse(fs.readFileSync(KEGIATAN_COMMENTS_FILE, 'utf8'));
+      return Array.isArray(data) ? data : [];
+    }
+  } catch (err) {
+    console.error('Gagal membaca kegiatan_comments.json:', err.message);
+  }
+  return [];
+}
+
+function saveKegiatanComments(list) {
+  try {
+    const dir = path.dirname(KEGIATAN_COMMENTS_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(KEGIATAN_COMMENTS_FILE, JSON.stringify((list || []).slice(0, 5000), null, 2), 'utf8');
+  } catch (err) {
+    console.error('Gagal menyimpan kegiatan_comments.json:', err.message);
+  }
+}
+
+app.get('/api/kegiatan-comments', (req, res) => {
+  try {
+    const kegiatanId = String(req.query.kegiatanId || '').trim();
+    let list = getStoredKegiatanComments();
+    if (kegiatanId) list = list.filter(c => String(c.kegiatanId) === kegiatanId);
+    list = list.slice().sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+    return res.json({ status: 'SUCCESS', data: list });
+  } catch (err) {
+    return res.status(500).json({ status: 'ERROR', message: err.message });
+  }
+});
+
+app.post('/api/kegiatan-comments', (req, res) => {
+  try {
+    const body = req.body || {};
+    const kegiatanId = String(body.kegiatanId || '').trim();
+    const message = String(body.message || '').trim().slice(0, 3000);
+    if (!kegiatanId || !message) {
+      return res.status(400).json({ status: 'ERROR', message: 'kegiatanId dan message wajib diisi' });
+    }
+    const record = {
+      id: 'KC-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+      kegiatanId,
+      kegiatanJudul: String(body.kegiatanJudul || '').trim(),
+      parentId: body.parentId ? String(body.parentId) : null,
+      message,
+      userId: String(body.userId || '').trim(),
+      userName: String(body.userName || 'Pengguna').trim() || 'Pengguna',
+      userRole: String(body.userRole || '').trim(),
+      createdAt: new Date().toISOString()
+    };
+    const list = getStoredKegiatanComments();
+    list.push(record);
+    saveKegiatanComments(list);
+    return res.json({ status: 'SUCCESS', data: record });
+  } catch (err) {
+    return res.status(500).json({ status: 'ERROR', message: err.message });
+  }
+});
+
+app.delete('/api/kegiatan-comments/:id', (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    if (!id) return res.status(400).json({ status: 'ERROR', message: 'id wajib diisi' });
+    let list = getStoredKegiatanComments();
+    const before = list.length;
+    // Hapus komentar beserta balasan di bawahnya
+    list = list.filter(c => String(c.id) !== id && String(c.parentId || '') !== id);
+    saveKegiatanComments(list);
+    return res.json({ status: 'SUCCESS', data: { id, deleted: before - list.length } });
+  } catch (err) {
+    return res.status(500).json({ status: 'ERROR', message: err.message });
+  }
+});
+
+// ==================== COPILOT SHARED QUESTION HISTORY (SEMUA PENGGUNA) ====================
+const COPILOT_HISTORY_FILE = path.join(__dirname, 'server', 'data', 'copilot_history.json');
+
+function getStoredCopilotHistory() {
+  try {
+    if (fs.existsSync(COPILOT_HISTORY_FILE)) {
+      const data = JSON.parse(fs.readFileSync(COPILOT_HISTORY_FILE, 'utf8'));
+      return Array.isArray(data) ? data : [];
+    }
+  } catch (err) {
+    console.error('Gagal membaca copilot_history.json:', err.message);
+  }
+  return [];
+}
+
+function saveCopilotHistory(list) {
+  try {
+    const dir = path.dirname(COPILOT_HISTORY_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(COPILOT_HISTORY_FILE, JSON.stringify((list || []).slice(0, 1500), null, 2), 'utf8');
+  } catch (err) {
+    console.error('Gagal menyimpan copilot_history.json:', err.message);
+  }
+}
+
+function normalizeCopilotQuestionText(q) {
+  return String(q || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function copilotQuestionTokens(q) {
+  return new Set(normalizeCopilotQuestionText(q).split(' ').filter(t => t.length >= 3));
+}
+
+function copilotQuestionSimilarity(a, b) {
+  const sa = copilotQuestionTokens(a);
+  const sb = copilotQuestionTokens(b);
+  if (!sa.size || !sb.size) return 0;
+  let overlap = 0;
+  sa.forEach(t => { if (sb.has(t)) overlap++; });
+  return overlap / (sa.size + sb.size - overlap);
+}
+
+function copilotScopeKeyFromBookIds(bookIds) {
+  if (!Array.isArray(bookIds) || !bookIds.length) return 'all';
+  return bookIds.map(id => String(id)).sort().join(',');
+}
+
+function findCopilotHistoryMatch(list, question, bookIds, engineVersion) {
+  const norm = normalizeCopilotQuestionText(question);
+  if (!norm) return null;
+  const scopeKey = copilotScopeKeyFromBookIds(bookIds);
+  const wantedVersion = String(engineVersion || '').trim();
+  let best = null;
+  let bestScore = 0;
+  let exact = null;
+  for (const entry of list) {
+    if (!entry || !entry.answer) continue;
+    if (String(entry.scopeKey || 'all') !== scopeKey) continue;
+    if (wantedVersion && String(entry.engineVersion || '') !== wantedVersion) continue;
+    if (entry.normalizedQuestion === norm) { exact = entry; break; }
+    const sim = copilotQuestionSimilarity(entry.question, question);
+    if (sim > bestScore) { bestScore = sim; best = entry; }
+  }
+  if (exact) return { entry: exact, matchType: 'exact', similarity: 1 };
+  if (best && bestScore >= 0.82) return { entry: best, matchType: 'mirip', similarity: Number(bestScore.toFixed(2)) };
+  return null;
+}
+
+// Ambil riwayat pertanyaan semua pengguna (atau cari pertanyaan yang sama)
+app.get('/api/copilot-history', (req, res) => {
+  try {
+    const list = getStoredCopilotHistory().slice().sort((a, b) => new Date(b.updatedAt || 0) - new Date(a.updatedAt || 0));
+    if (String(req.query.match || '') === '1') {
+      const q = String(req.query.q || '').trim();
+      const bookIds = req.query.bookIds ? String(req.query.bookIds).split(',').filter(Boolean) : [];
+      const match = findCopilotHistoryMatch(list, q, bookIds, req.query.v || '');
+      return res.json({ status: 'SUCCESS', data: match });
+    }
+    const q = String(req.query.q || '').toLowerCase().trim();
+    let filtered = list;
+    if (q) filtered = filtered.filter(item => String(item.question || '').toLowerCase().includes(q) || String(item.answer || '').toLowerCase().includes(q));
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit || '50', 10) || 50));
+    return res.json({ status: 'SUCCESS', data: filtered.slice(0, limit) });
+  } catch (err) {
+    return res.status(500).json({ status: 'ERROR', message: err.message });
+  }
+});
+
+// Simpan / perbarui pertanyaan & jawaban Copilot ke riwayat bersama
+app.post('/api/copilot-history', (req, res) => {
+  try {
+    const body = req.body || {};
+    const question = String(body.question || '').trim();
+    const answer = String(body.answer || '').trim();
+    if (!question || !answer) {
+      return res.status(400).json({ status: 'ERROR', message: 'question dan answer wajib diisi' });
+    }
+    const normalizedQuestion = normalizeCopilotQuestionText(question);
+    const bookIds = Array.isArray(body.bookIds) ? body.bookIds.map(String) : [];
+    const scopeKey = copilotScopeKeyFromBookIds(bookIds);
+    const sources = Array.isArray(body.sources) ? body.sources : [];
+    const suggestions = Array.isArray(body.suggestions) ? body.suggestions : [];
+    const keywords = Array.isArray(body.keywords) ? body.keywords : [];
+    const engineVersion = String(body.engineVersion || '').trim();
+    const nowIso = new Date().toISOString();
+
+    const list = getStoredCopilotHistory();
+    const existingIndex = list.findIndex(item => item && item.normalizedQuestion === normalizedQuestion && String(item.scopeKey || 'all') === scopeKey);
+    let record;
+    if (existingIndex >= 0) {
+      const prev = list[existingIndex];
+      const sameVersion = !engineVersion || String(prev.engineVersion || '') === engineVersion;
+      record = {
+        ...prev,
+        question,
+        answer,
+        sources,
+        suggestions,
+        keywords,
+        bookIds,
+        scopeKey,
+        engineVersion,
+        askCount: sameVersion ? ((parseInt(prev.askCount, 10) || 1) + 1) : 1,
+        lastUser: {
+          userId: String(body.userId || '').trim(),
+          userName: String(body.userName || '').trim(),
+          userRole: String(body.userRole || '').trim()
+        },
+        updatedAt: nowIso
+      };
+      list.splice(existingIndex, 1);
+    } else {
+      record = {
+        id: 'QA-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+        question,
+        normalizedQuestion,
+        answer,
+        sources,
+        suggestions,
+        keywords,
+        bookIds,
+        scopeKey,
+        engineVersion,
+        askCount: 1,
+        lastUser: {
+          userId: String(body.userId || '').trim(),
+          userName: String(body.userName || '').trim(),
+          userRole: String(body.userRole || '').trim()
+        },
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+    }
+    list.unshift(record);
+    saveCopilotHistory(list);
+    return res.json({ status: 'SUCCESS', data: record });
+  } catch (err) {
+    return res.status(500).json({ status: 'ERROR', message: err.message });
+  }
+});
+
+// ==================== BOOK TEXTS CACHE API (TUTOR BELAJAR AI LOKAL) ====================
+const BOOK_TEXTS_DIR = path.join(__dirname, 'server', 'data', 'book_texts');
+const BOOK_TEXTS_MANIFEST = path.join(BOOK_TEXTS_DIR, 'manifest.json');
+
+function safeBookIdForFile(bookId) {
+  return String(bookId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
+// ==================== AUTO EKSTRAKSI + OCR BUKU BARU (LATAR BELAKANG) ====================
+// Antrian serial: hanya 1 proses ekstraksi berjalan agar hemat CPU & manifest tidak bentrok
+const autoBookExtractJobs = new Map(); // bookId -> { book, tmpCatalog, status }
+const autoBookExtractQueue = [];
+let autoBookExtractActiveId = null;
+
+function isBookTextAlreadyUsable(bookId) {
+  const outFile = path.join(BOOK_TEXTS_DIR, `${safeBookIdForFile(bookId)}.json`);
+  if (!fs.existsSync(outFile)) return false;
+  try {
+    const existing = JSON.parse(fs.readFileSync(outFile, 'utf8'));
+    const evaluatedText = Array.isArray(existing.pages) && existing.pages.some(p => String(p.text || '').trim().length >= 25);
+    if (existing.hasText && evaluatedText) return true;
+    if (existing.ocrApplied) return true;
+  } catch (e) { }
+  return false;
+}
+
+function processAutoBookExtractQueue() {
+  if (autoBookExtractActiveId) return;
+  const next = autoBookExtractQueue.shift();
+  if (!next) return;
+  const { bookId, book, tmpCatalog } = next;
+
+  if (isBookTextAlreadyUsable(bookId)) {
+    try { fs.unlinkSync(tmpCatalog); } catch (e) { }
+    autoBookExtractJobs.delete(bookId);
+    setImmediate(processAutoBookExtractQueue);
+    return;
+  }
+
+  try {
+    const scriptPath = path.join(__dirname, 'scripts', 'extract-book-texts.mjs');
+    const args = [scriptPath, '--catalog', tmpCatalog, '--only', bookId];
+    if (process.env.AUTO_OCR_BOOKS !== 'false') {
+      args.push('--ocr', '--ocr-workers', process.env.AUTO_OCR_WORKERS || '2');
+    }
+    const child = spawn(process.execPath, args, {
+      cwd: __dirname,
+      env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    autoBookExtractActiveId = bookId;
+    autoBookExtractJobs.set(bookId, { book, tmpCatalog, child, status: 'running' });
+
+    const logLine = (prefix, chunk) => {
+      const text = String(chunk || '').trim();
+      if (!text) return;
+      const last = text.split(/\r?\n/).filter(Boolean).pop();
+      if (last) console.log(`[auto-book-text ${prefix}] ${last}`);
+    };
+    child.stdout.on('data', d => logLine(bookId, d));
+    child.stderr.on('data', d => logLine(bookId + ' err', d));
+
+    const cleanup = (code) => {
+      autoBookExtractJobs.delete(bookId);
+      try { fs.unlinkSync(tmpCatalog); } catch (e) { }
+      console.log(`[auto-book-text ${bookId}] proses selesai (exit ${code})`);
+      if (autoBookExtractActiveId === bookId) autoBookExtractActiveId = null;
+      setImmediate(processAutoBookExtractQueue);
+    };
+    child.on('exit', cleanup);
+    child.on('error', err => {
+      console.error(`[auto-book-text ${bookId}] gagal spawn:`, err.message);
+      cleanup(-1);
+    });
+
+    console.log(`[auto-book-text ${bookId}] mulai ekstraksi teks/OCR: ${book.nama || bookId} (antrean sisa ${autoBookExtractQueue.length})`);
+  } catch (err) {
+    console.error('[auto-book-text] Gagal memulai ekstraksi otomatis:', err.message);
+    try { fs.unlinkSync(tmpCatalog); } catch (e) { }
+    autoBookExtractJobs.delete(bookId);
+    if (autoBookExtractActiveId === bookId) autoBookExtractActiveId = null;
+    setImmediate(processAutoBookExtractQueue);
+  }
+}
+
+function triggerAutoExtractBookText(book) {
+  if (!book || !book.id) return false;
+  const bookId = String(book.id).trim();
+  if (isBookTextAlreadyUsable(bookId)) return false;
+  if (autoBookExtractJobs.has(bookId)) return true;
+
+  try {
+    const safeId = safeBookIdForFile(bookId);
+    const tmpCatalog = path.join(os.tmpdir(), `pkbm-book-extract-${safeId}-${Date.now()}.json`);
+    fs.writeFileSync(tmpCatalog, JSON.stringify([{
+      id: bookId,
+      kode: book.kode || '',
+      nama: book.nama || '',
+      jenjang: book.jenjang || '',
+      kategori: book.kategori || book.mapel || '',
+      mapel: book.mapel || book.kategori || '',
+      totalHal: book.totalHal || book.totalPages || 30,
+      file: book.file || book.download || '',
+      download: book.download || book.file || ''
+    }]), 'utf8');
+
+    autoBookExtractJobs.set(bookId, { book, tmpCatalog, status: 'queued' });
+    autoBookExtractQueue.push({ bookId, book, tmpCatalog });
+    processAutoBookExtractQueue();
+    return true;
+  } catch (err) {
+    console.error('[auto-book-text] Gagal memulai ekstraksi otomatis:', err.message);
+    return false;
+  }
+}
+
+function getStoredBookTextManifest() {
+  try {
+    if (fs.existsSync(BOOK_TEXTS_MANIFEST)) {
+      const data = JSON.parse(fs.readFileSync(BOOK_TEXTS_MANIFEST, 'utf8'));
+      return Array.isArray(data) ? data : [];
+    }
+  } catch (err) {
+    console.error('Gagal membaca manifest book_texts:', err.message);
+  }
+  return [];
+}
+
+// 1. Ambil manifest semua buku yang teksnya sudah tersimpan
+app.get('/api/book-texts', (req, res) => {
+  try {
+    return res.json({ status: 'SUCCESS', data: getStoredBookTextManifest() });
+  } catch (err) {
+    return res.status(500).json({ status: 'ERROR', message: err.message });
+  }
+});
+
+// 1b. Picu ekstraksi teks/OCR otomatis untuk buku baru (dipanggil dari frontend)
+app.post('/api/book-text/extract', (req, res) => {
+  try {
+    const body = req.body || {};
+    const book = body.book || body;
+    if (!book || !book.id) {
+      return res.status(400).json({ status: 'ERROR', message: 'Data buku (id) wajib diisi' });
+    }
+    const queued = triggerAutoExtractBookText(book);
+    return res.json({ status: 'SUCCESS', data: { bookId: String(book.id), queued } });
+  } catch (err) {
+    return res.status(500).json({ status: 'ERROR', message: err.message });
+  }
+});
+
+// 2. Ambil teks buku per halaman (untuk Tutor Belajar AI Lokal)
+app.get('/api/book-text/:bookId', (req, res) => {
+  try {
+    const bookId = String(req.params.bookId || '').trim();
+    if (!bookId) return res.status(400).json({ status: 'ERROR', message: 'bookId wajib diisi' });
+    const filePath = path.join(BOOK_TEXTS_DIR, `${safeBookIdForFile(bookId)}.json`);
+    if (!fs.existsSync(filePath)) {
+      return res.json({ status: 'SUCCESS', data: null });
+    }
+    const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    res.setHeader('Cache-Control', 'public, max-age=600');
+    return res.json({ status: 'SUCCESS', data });
+  } catch (err) {
+    return res.status(500).json({ status: 'ERROR', message: err.message });
+  }
+});
+
+// 3. Simpan teks buku hasil ekstraksi browser (dipakai bersama semua siswa)
+app.post('/api/book-text/:bookId', (req, res) => {
+  try {
+    const bookId = String(req.params.bookId || '').trim();
+    const { nama, jenjang, mapel, totalHal, pages } = req.body || {};
+    if (!bookId) return res.status(400).json({ status: 'ERROR', message: 'bookId wajib diisi' });
+    if (!Array.isArray(pages) || !pages.length) {
+      return res.status(400).json({ status: 'ERROR', message: 'pages wajib berupa array tidak kosong' });
+    }
+    const cleanPages = pages.map(p => ({
+      page: parseInt(p.page, 10) || 1,
+      text: String(p.text || '')
+    }));
+    const textPages = cleanPages.filter(p => p.text.trim().length > 0).length;
+    const record = {
+      bookId,
+      nama: nama || '',
+      jenjang: jenjang || '',
+      mapel: mapel || '',
+      totalHal: parseInt(totalHal, 10) || cleanPages.length,
+      totalPages: cleanPages.length,
+      textPages,
+      hasText: textPages > 0,
+      extractedAt: new Date().toISOString(),
+      source: 'browser-pdfjs',
+      pages: cleanPages
+    };
+    if (!fs.existsSync(BOOK_TEXTS_DIR)) fs.mkdirSync(BOOK_TEXTS_DIR, { recursive: true });
+    const filePath = path.join(BOOK_TEXTS_DIR, `${safeBookIdForFile(bookId)}.json`);
+    fs.writeFileSync(filePath, JSON.stringify(record), 'utf8');
+
+    // Perbarui manifest
+    const manifest = getStoredBookTextManifest().filter(item => String(item.bookId) !== String(bookId));
+    manifest.push({
+      bookId,
+      kode: '',
+      nama: record.nama,
+      jenjang: record.jenjang,
+      mapel: record.mapel,
+      totalHal: record.totalHal,
+      totalPages: record.totalPages,
+      textPages: record.textPages,
+      hasText: record.hasText,
+      extractedAt: record.extractedAt,
+      sizeBytes: fs.statSync(filePath).size
+    });
+    fs.writeFileSync(BOOK_TEXTS_MANIFEST, JSON.stringify(manifest, null, 2), 'utf8');
+    return res.json({ status: 'SUCCESS', data: { bookId, textPages, hasText: record.hasText } });
+  } catch (err) {
+    return res.status(500).json({ status: 'ERROR', message: err.message });
   }
 });
 
