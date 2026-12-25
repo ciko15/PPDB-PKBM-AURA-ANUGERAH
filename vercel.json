@@ -1,11 +1,8 @@
 {
   "version": 2,
   "functions": {
-    "api/book-text/[bookId].js": {
+    "api/copilot.js": {
       "includeFiles": "server/data/book_texts/**"
-    },
-    "api/book-texts.js": {
-      "includeFiles": "server/data/book_texts/manifest.json"
     }
   },
   "rewrites": [

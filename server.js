@@ -10,6 +10,7 @@ import { fileURLToPath } from 'url';
 import { GoogleSpreadsheet } from 'google-spreadsheet';
 import { JWT } from 'google-auth-library';
 import webpush from 'web-push';
+import { handleCopilotApi } from './server/copilot-api.js';
 
 dotenv.config();
 
@@ -1401,6 +1402,9 @@ app.get('/api/reading-history/:userId', (req, res) => {
     res.status(500).json({ status: 'ERROR', message: err.message });
   }
 });
+
+// Handler terpadu (action routing) untuk API Copilot / komentar / riwayat baca
+app.all('/api/copilot', (req, res) => handleCopilotApi(req, res));
 
 // ==================== KOMENTAR / TANYA JAWAB KEGIATAN (SEMUA PENGGUNA) ====================
 const KEGIATAN_COMMENTS_FILE = path.join(__dirname, 'server', 'data', 'kegiatan_comments.json');

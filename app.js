@@ -8029,7 +8029,7 @@ async function saveReadingHistoryBackend(bookId, lastPage, totalPages = 28, book
 
   // Kirim ke backend Node.js (termasuk akumulasi jam belajar)
   try {
-    const res = await fetch('/api/reading-history', {
+    const res = await fetch('/api/copilot?action=reading-history', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -8087,7 +8087,7 @@ async function fetchBookReadingHistory(bookId) {
 
   // 2. Fetch ke backend Node.js
   try {
-    const res = await fetch(`/api/reading-history/${encodeURIComponent(userId)}/${encodeURIComponent(bookId)}`);
+    const res = await fetch(`/api/copilot?action=reading-history&userId=${encodeURIComponent(userId)}&bookId=${encodeURIComponent(bookId)}`);
     const cType = res.headers.get('content-type') || '';
     if (res.ok && cType.includes('application/json')) {
       const json = await res.json();
@@ -8116,7 +8116,7 @@ async function loadRiwayatBacaData() {
   } catch (e) { }
 
   try {
-    const res = await fetch(`/api/reading-history/${encodeURIComponent(userId)}`);
+    const res = await fetch(`/api/copilot?action=reading-history&userId=${encodeURIComponent(userId)}`);
     const cType = res.headers.get('content-type') || '';
     if (res.ok && cType.includes('application/json')) {
       const json = await res.json();
@@ -8746,7 +8746,7 @@ function closeCopilotLibrary() {
 async function refreshCopilotLibraryReadyMap() {
   if (copilotLibraryManifestLoaded) return;
   try {
-    const res = await fetch('/api/book-texts');
+    const res = await fetch('/api/copilot?action=book-texts');
     const cType = res.headers.get('content-type') || '';
     if (res.ok && cType.includes('application/json')) {
       const json = await res.json();
@@ -10701,7 +10701,7 @@ function getKegiatanCommentCount(kegiatanId) {
 
 async function loadKegiatanCommentsData() {
   try {
-    const res = await fetch('/api/kegiatan-comments');
+    const res = await fetch('/api/copilot?action=kegiatan-comments');
     const cType = res.headers.get('content-type') || '';
     if (!res.ok || !cType.includes('application/json')) return;
     const json = await res.json();
@@ -10825,7 +10825,7 @@ async function submitKegiatanKomentar() {
   const keg = (kegiatanList || []).find(k => String(k.id) === String(activeKegiatanKomentarId)) || {};
   if (errorEl) { errorEl.style.display = 'none'; errorEl.textContent = ''; }
   try {
-    const res = await fetch('/api/kegiatan-comments', {
+    const res = await fetch('/api/copilot?action=kegiatan-comments', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -10860,7 +10860,7 @@ async function deleteKegiatanKomentar(commentId) {
   if (!commentId) return;
   if (!window.confirm('Hapus komentar/pertanyaan ini beserta balasannya?')) return;
   try {
-    const res = await fetch(`/api/kegiatan-comments/${encodeURIComponent(commentId)}`, { method: 'DELETE' });
+    const res = await fetch(`/api/copilot?action=kegiatan-comments&id=${encodeURIComponent(commentId)}`, { method: 'DELETE' });
     const cType = res.headers.get('content-type') || '';
     if (!res.ok || !cType.includes('application/json')) throw new Error('Gagal menghapus komentar.');
     kegiatanCommentsList = (kegiatanCommentsList || []).filter(c => String(c.id) !== String(commentId) && String(c.parentId || '') !== String(commentId));
@@ -13785,7 +13785,7 @@ function getTutorCurrentPage() {
 // ---------- Override metadata buku dari hasil deteksi isi PDF (judul/mapel asli) ----------
 async function loadBookMetadataOverrides() {
   try {
-    const res = await fetch('/api/book-texts');
+    const res = await fetch('/api/copilot?action=book-texts');
     const cType = res.headers.get('content-type') || '';
     if (!res.ok || !cType.includes('application/json')) return;
     const json = await res.json();
@@ -13828,7 +13828,7 @@ function applyBookMetadataFromManifestData(list) {
 async function tutorFetchBookTextsFromServer(book) {
   if (!book || !book.id) return null;
   try {
-    const res = await fetch(`/api/book-text/${encodeURIComponent(book.id)}`);
+    const res = await fetch(`/api/copilot?action=book-text&bookId=${encodeURIComponent(book.id)}`);
     const cType = res.headers.get('content-type') || '';
     if (!res.ok || !cType.includes('application/json')) return null;
     const json = await res.json();
@@ -13842,7 +13842,7 @@ async function tutorFetchBookTextsFromServer(book) {
 async function tutorUploadBookTextsToServer(book, pages) {
   if (!book || !book.id || !Array.isArray(pages) || !pages.length) return false;
   try {
-    const res = await fetch(`/api/book-text/${encodeURIComponent(book.id)}`, {
+    const res = await fetch(`/api/copilot?action=book-text&bookId=${encodeURIComponent(book.id)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -14002,7 +14002,7 @@ async function autoProcessNewBooks() {
 
   tutorAutoProcessRunning = true;
   try {
-    const res = await fetch('/api/book-texts');
+    const res = await fetch('/api/copilot?action=book-texts');
     const cType = res.headers.get('content-type') || '';
     if (!res.ok || !cType.includes('application/json')) return;
     const json = await res.json();
@@ -14793,7 +14793,7 @@ const COPILOT_ANSWER_ENGINE_VERSION = '2026-12-25-v7';
 async function findSharedCopilotAnswer(question, scopeIds) {
   try {
     const bookIdsParam = Array.isArray(scopeIds) && scopeIds.length ? scopeIds.map(String).sort().join(',') : '';
-    const url = `/api/copilot-history?match=1&q=${encodeURIComponent(question)}&bookIds=${encodeURIComponent(bookIdsParam)}&v=${encodeURIComponent(COPILOT_ANSWER_ENGINE_VERSION)}`;
+    const url = `/api/copilot?action=copilot-history&match=1&q=${encodeURIComponent(question)}&bookIds=${encodeURIComponent(bookIdsParam)}&v=${encodeURIComponent(COPILOT_ANSWER_ENGINE_VERSION)}`;
     const res = await fetch(url);
     const cType = res.headers.get('content-type') || '';
     if (!res.ok || !cType.includes('application/json')) return null;
@@ -14806,7 +14806,7 @@ async function findSharedCopilotAnswer(question, scopeIds) {
 async function saveSharedCopilotAnswer(question, result, scopeIds) {
   if (!question || !result || !result.answer || result.ok === false) return;
   try {
-    const res = await fetch('/api/copilot-history', {
+    const res = await fetch('/api/copilot?action=copilot-history', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -14828,7 +14828,7 @@ async function saveSharedCopilotAnswer(question, result, scopeIds) {
 
 async function loadSharedCopilotHistoryForModal() {
   try {
-    const res = await fetch('/api/copilot-history?limit=50');
+    const res = await fetch('/api/copilot?action=copilot-history&limit=50');
     const cType = res.headers.get('content-type') || '';
     if (!res.ok || !cType.includes('application/json')) return;
     const json = await res.json();
@@ -15097,7 +15097,7 @@ function buildSchoolInfoKnowledgePages() {
 async function buildForumQaKnowledgePages() {
   const pages = [];
   try {
-    const res = await fetch('/api/copilot-history?limit=100');
+    const res = await fetch('/api/copilot?action=copilot-history&limit=100');
     const cType = res.headers.get('content-type') || '';
     if (!res.ok || !cType.includes('application/json')) return pages;
     const json = await res.json();
@@ -15122,7 +15122,7 @@ async function buildForumQaKnowledgePages() {
 async function buildKegiatanCommentsKnowledgePages() {
   const pages = [];
   try {
-    const res = await fetch('/api/kegiatan-comments');
+    const res = await fetch('/api/copilot?action=kegiatan-comments');
     const cType = res.headers.get('content-type') || '';
     if (!res.ok || !cType.includes('application/json')) return pages;
     const json = await res.json();
@@ -15173,7 +15173,7 @@ async function ensureMultiBookIndex() {
   multiBookLoadingPromise = (async () => {
     try {
       setCopilotIndexStatus('Memuat daftar buku...', 'busy');
-      const res = await fetch('/api/book-texts');
+      const res = await fetch('/api/copilot?action=book-texts');
       const cType = res.headers.get('content-type') || '';
       if (!res.ok || !cType.includes('application/json')) {
         throw new Error('Cache teks buku belum tersedia di server.');
