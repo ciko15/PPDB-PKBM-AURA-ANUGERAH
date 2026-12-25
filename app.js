@@ -1,5 +1,5 @@
 // Versi Aplikasi
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.3.1';
 const APP_BUILD_DATE = '2026-12-25';
 window.APP_VERSION = APP_VERSION;
 
@@ -5108,14 +5108,14 @@ async function deleteUser(username) {
 async function loadApiKeys() {
   const tbody = document.getElementById('table-api-keys-body');
   if (!tbody) return;
-  tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;">Memuat data kunci API dari Google Sheets...</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color:var(--text-muted);">Memuat data kunci API dari Google Sheets...</td></tr>';
 
   try {
     const list = await callAPI({ action: "getApiKeys" });
     tbody.innerHTML = '';
 
     if (!list || list.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color:#64748b;">Belum ada kunci API terdaftar.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center; color:var(--text-muted);">Belum ada kunci API terdaftar.</td></tr>';
       return;
     }
 
@@ -5133,27 +5133,28 @@ async function loadApiKeys() {
       const barColor = percent > 85 ? '#ef4444' : percent > 50 ? '#f59e0b' : '#10b981';
 
       const tr = document.createElement('tr');
+      const isInactive = String(item.status || 'Aktif').toLowerCase().includes('nonaktif');
       tr.innerHTML = `
-        <td style="text-align:center; font-weight:600;">${idx + 1}</td>
+        <td style="text-align:center; font-weight:600; color:var(--text-color);">${idx + 1}</td>
         <td>
-          <div style="font-weight:700; color:#0f172a;">${item.email || '-'}</div>
-          <div style="font-size:0.75rem; color:#64748b;">ID: ${item.id}</div>
+          <div class="api-key-email">${item.email || '-'}</div>
+          <div class="api-key-id">ID: ${item.id}</div>
         </td>
         <td>
-          <code style="background:#f1f5f9; padding:3px 6px; border-radius:4px; font-size:0.82rem; color:#334155;">${item.maskedKey || item.apiKey}</code>
+          <code class="api-key-code">${item.maskedKey || item.apiKey}</code>
         </td>
-        <td style="font-weight:600; color:#1e293b;">
+        <td class="api-key-used">
           ${item.terpakai || 0}
-          <div style="width:100%; background:#e2e8f0; height:6px; border-radius:3px; margin-top:4px; overflow:hidden;">
+          <div class="api-key-progress-track">
             <div style="width:${percent}%; background:${barColor}; height:100%;"></div>
           </div>
         </td>
-        <td style="color:#64748b;">${item.limit || 1500} / hari</td>
-        <td style="font-weight:700; color:#16a34a;">
+        <td class="api-key-limit">${item.limit || 1500} / hari</td>
+        <td class="api-key-remaining">
           ${item.sisa || 0}
         </td>
         <td>
-          <span style="background:#dcfce7; color:#15803d; padding:2px 8px; border-radius:4px; font-size:0.78rem; font-weight:600;">
+          <span class="api-key-status ${isInactive ? 'inactive' : 'active'}">
             ${item.status || 'Aktif'}
           </span>
         </td>

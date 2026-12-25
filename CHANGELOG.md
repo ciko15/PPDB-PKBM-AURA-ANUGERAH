@@ -1,5 +1,10 @@
 # Changelog SIGAP AURA
 
+## [2.3.1] - 2026-12-25
+
+### Perbaikan UI
+- Warna teks, kartu ringkasan, tabel, kode API, badge status, dan form di menu Database & Kuota API Gemini disesuaikan agar terbaca di mode terang maupun gelap.
+
 ## [2.3.0] - 2026-12-25
 
 ### Integrasi API Key Menu Super Admin

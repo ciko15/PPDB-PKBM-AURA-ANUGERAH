@@ -6292,3 +6292,146 @@ body {
     font-size: 12px;
   }
 }
+
+/* ==================== MENU DATABASE & KUOTA API GEMINI (TEMA TERANG/GELAP) ==================== */
+#section-api-keys {
+  color: var(--text-color);
+}
+#section-api-keys .api-keys-header {
+  border-bottom: 1px solid var(--border-color) !important;
+}
+#section-api-keys .api-keys-title {
+  color: #b45309;
+}
+:root[data-theme="dark"] #section-api-keys .api-keys-title {
+  color: #fbbf24;
+}
+#section-api-keys .api-stat-card {
+  background: var(--surface-color);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 14px;
+  box-shadow: var(--shadow-sm);
+  border-left-width: 4px;
+}
+#section-api-keys .api-stat-total { border-left-color: #0284c7; }
+#section-api-keys .api-stat-quota { border-left-color: #10b981; }
+#section-api-keys .api-stat-used { border-left-color: #6366f1; }
+#section-api-keys .api-stat-remaining { border-left-color: #f59e0b; }
+#section-api-keys .api-stat-label {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+}
+#section-api-keys .api-stat-label-total { color: #0369a1; }
+#section-api-keys .api-stat-label-quota { color: #047857; }
+#section-api-keys .api-stat-label-used { color: #4338ca; }
+#section-api-keys .api-stat-label-remaining { color: #b45309; }
+:root[data-theme="dark"] #section-api-keys .api-stat-label-total { color: #7dd3fc; }
+:root[data-theme="dark"] #section-api-keys .api-stat-label-quota { color: #6ee7b7; }
+:root[data-theme="dark"] #section-api-keys .api-stat-label-used { color: #c7d2fe; }
+:root[data-theme="dark"] #section-api-keys .api-stat-label-remaining { color: #fcd34d; }
+#section-api-keys .api-stat-value {
+  font-size: 1.6rem;
+  font-weight: 800;
+  color: var(--text-color);
+  margin-top: 4px;
+}
+#section-api-keys .api-key-form-panel {
+  background: var(--surface-2) !important;
+  border: 1px solid var(--border-color) !important;
+  border-radius: 12px;
+  color: var(--text-color);
+}
+#section-api-keys .api-key-form-title {
+  color: #b45309;
+}
+:root[data-theme="dark"] #section-api-keys .api-key-form-title {
+  color: #fbbf24;
+}
+#section-api-keys .api-key-email {
+  font-weight: 700;
+  color: var(--text-color);
+}
+#section-api-keys .api-key-id {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+#section-api-keys .api-key-code {
+  background: var(--surface-2);
+  border: 1px solid var(--border-color);
+  padding: 3px 6px;
+  border-radius: 4px;
+  font-size: 0.82rem;
+  color: var(--text-color);
+}
+#section-api-keys .api-key-used {
+  font-weight: 700;
+  color: var(--text-color);
+}
+#section-api-keys .api-key-progress-track {
+  width: 100%;
+  background: var(--surface-hover);
+  height: 6px;
+  border-radius: 3px;
+  margin-top: 4px;
+  overflow: hidden;
+}
+#section-api-keys .api-key-limit {
+  color: var(--text-muted);
+}
+#section-api-keys .api-key-remaining {
+  font-weight: 800;
+  color: #15803d;
+}
+:root[data-theme="dark"] #section-api-keys .api-key-remaining {
+  color: #4ade80;
+}
+#section-api-keys .api-key-status {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+#section-api-keys .api-key-status.active {
+  background: rgba(16, 185, 129, 0.16);
+  color: #15803d;
+}
+:root[data-theme="dark"] #section-api-keys .api-key-status.active {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+}
+#section-api-keys .api-key-status.inactive {
+  background: rgba(239, 68, 68, 0.16);
+  color: #b91c1c;
+}
+:root[data-theme="dark"] #section-api-keys .api-key-status.inactive {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+#section-api-keys input[type="text"],
+#section-api-keys input[type="number"],
+#section-api-keys label {
+  color: var(--text-color);
+}
+#section-api-keys input[type="text"],
+#section-api-keys input[type="number"] {
+  background: var(--surface-color);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+#section-api-keys .data-table {
+  color: var(--text-color);
+}
+#section-api-keys .data-table td.api-key-remaining {
+  color: #15803d;
+}
+:root[data-theme="dark"] #section-api-keys .data-table td.api-key-remaining {
+  color: #4ade80;
+}
+#section-api-keys .data-table td.api-key-limit {
+  color: var(--text-muted);
+}
