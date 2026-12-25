@@ -1,5 +1,13 @@
 # Changelog SIGAP AURA
 
+## [2.2.0] - 2026-12-25
+
+### Rotasi API Key Gemini & Kuota
+- Mendukung banyak API key Gemini: `GEMINI_API_KEY=key1,key2` atau `GEMINI_API_KEY_1` / `GEMINI_API_KEY_2` dst.
+- Otomatis pindah ke key berikutnya jika key limit/429/401/403.
+- Pencatatan pemakaian & sisa kuota harian per key (Supabase `copilot_ai_usage` atau file lokal).
+- Status sisa kuota tampil di tombol Mode AI Gemini (detail per key di tooltip).
+
 ## [2.1.2] - 2026-12-25
 
 ### Percakapan Kontekstual

@@ -113,3 +113,25 @@ File bahasa OCR (`*.traineddata`) di-cache di `server/data/tessdata/`
 3. Endpoint `api/book-text/[bookId].js` dan `api/book-texts.js` otomatis memakai Supabase.
 4. Teks hasil ekstraksi lokal dapat diunggah lewat endpoint `POST /api/book-text/:bookId`
    atau (jika perlu) buat script sinkronisasi ke Supabase.
+
+## 6. Mode AI Gemini + Rotasi 2 API Key
+
+Isi environment (lokal `.env` dan Vercel):
+
+```env
+# Cara 1: dua key dalam satu variabel
+GEMINI_API_KEY=key_pertama,key_kedua
+
+# Cara 2: variabel terpisah
+GEMINI_API_KEY_1=key_pertama
+GEMINI_API_KEY_2=key_kedua
+
+# Opsional
+GEMINI_MODEL=gemini-2.5-flash-lite
+GEMINI_DAILY_LIMIT=200
+```
+
+- Jika key pertama limit (429) / tidak valid (401/403), server otomatis memakai key berikutnya.
+- Pemakaian harian per key dicatat di Supabase tabel `copilot_ai_usage` (jalankan `supabase_ai_usage.sql`) atau `server/data/copilot_ai_usage.json` di lokal.
+- Sisa kuota tampil pada tombol `✨ AI Gemini` di Copilot.
+- Default batas harian 200 request/key (sesuaikan `GEMINI_DAILY_LIMIT` dengan kuota gratis akun Anda).

@@ -11,6 +11,7 @@
 //  - reading-history (POST simpan; GET ?userId=... atau ?userId=...&bookId=...)
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 
 function supabaseConfig() {
   const url = process.env.SUPABASE_URL;
@@ -761,6 +762,194 @@ async function handleReadingHistory(req, res, query) {
 }
 
 // ==================== AI MODE (GEMINI) ====================
+const AI_USAGE_FILE = path.join(process.cwd(), 'server', 'data', 'copilot_ai_usage.json');
+let aiUsageMemory = Object.create(null);
+
+function getGeminiKeys() {
+  const rawValues = [];
+  if (process.env.GEMINI_API_KEY) rawValues.push(process.env.GEMINI_API_KEY);
+  if (process.env.GEMINI_API_KEYS) rawValues.push(process.env.GEMINI_API_KEYS);
+  for (let i = 1; i <= 8; i++) {
+    const val = process.env[`GEMINI_API_KEY_${i}`];
+    if (val) rawValues.push(val);
+  }
+  const keys = [];
+  const seen = new Set();
+  for (const raw of rawValues) {
+    String(raw || '').split(/[,\n;]+/).forEach(part => {
+      const key = part.trim();
+      if (key.length <= 10 || seen.has(key)) return;
+      seen.add(key);
+      keys.push(key);
+    });
+  }
+  return keys.map((key, idx) => ({
+    key,
+    index: idx + 1,
+    label: `Key ${idx + 1}`,
+    last4: key.slice(-4),
+    keyId: crypto.createHash('sha256').update(key).digest('hex').slice(0, 12)
+  }));
+}
+
+function getGeminiDailyLimit() {
+  const n = parseInt(process.env.GEMINI_DAILY_LIMIT || process.env.GEMINI_DAILY_LIMIT_PER_KEY || '200', 10);
+  return Number.isFinite(n) && n > 0 ? n : 200;
+}
+
+function todayAiDate() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function readAiUsageLocal() {
+  try {
+    if (!fs.existsSync(AI_USAGE_FILE)) return { ...aiUsageMemory };
+    const parsed = JSON.parse(fs.readFileSync(AI_USAGE_FILE, 'utf8'));
+    if (parsed && typeof parsed === 'object') return { ...parsed, ...aiUsageMemory };
+  } catch (e) { }
+  return { ...aiUsageMemory };
+}
+
+function writeAiUsageLocal(map) {
+  try {
+    const dir = path.dirname(AI_USAGE_FILE);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(AI_USAGE_FILE, JSON.stringify(map, null, 2), 'utf8');
+  } catch (e) { }
+}
+
+function mapAiUsageRow(row) {
+  return {
+    id: row.id,
+    key_id: row.key_id,
+    date: row.usage_date,
+    label: row.label || '',
+    last4: row.last4 || '',
+    count: parseInt(row.request_count, 10) || 0,
+    quotaExceeded: Boolean(row.quota_exceeded),
+    cooldownUntil: row.cooldown_until ? new Date(row.cooldown_until).getTime() : 0,
+    lastError: row.last_error || '',
+    lastUsedAt: row.last_used_at || null,
+    updatedAt: row.updated_at || null
+  };
+}
+
+async function readAiUsageMap(sb, date) {
+  const map = new Map();
+  const local = readAiUsageLocal();
+  Object.values(local).forEach(rec => {
+    if (rec && rec.date === date && rec.key_id) map.set(rec.key_id, rec);
+  });
+  if (sb) {
+    try {
+      const r = await fetch(`${sb.baseUrl}/rest/v1/copilot_ai_usage?select=*&usage_date=eq.${encodeURIComponent(date)}`, {
+        headers: sb.headers,
+        signal: AbortSignal.timeout(8000)
+      });
+      if (r.ok) {
+        const data = await r.json();
+        if (Array.isArray(data)) {
+          data.forEach(row => {
+            const rec = mapAiUsageRow(row);
+            if (rec.key_id) map.set(rec.key_id, rec);
+          });
+        }
+      }
+    } catch (e) { }
+  }
+  return map;
+}
+
+async function saveAiUsageRecord(sb, rec) {
+  try {
+    aiUsageMemory[rec.id] = rec;
+    const local = readAiUsageLocal();
+    local[rec.id] = rec;
+    const keys = Object.keys(local);
+    if (keys.length > 120) {
+      keys.sort((a, b) => new Date(local[a].updatedAt || 0) - new Date(local[b].updatedAt || 0));
+      keys.slice(0, keys.length - 80).forEach(k => delete local[k]);
+    }
+    writeAiUsageLocal(local);
+  } catch (e) { }
+  if (sb) {
+    try {
+      await fetch(`${sb.baseUrl}/rest/v1/copilot_ai_usage?on_conflict=id`, {
+        method: 'POST',
+        headers: { ...sb.headers, Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify({
+          id: rec.id,
+          key_id: rec.key_id,
+          usage_date: rec.date,
+          label: rec.label || '',
+          last4: rec.last4 || '',
+          request_count: rec.count || 0,
+          quota_exceeded: Boolean(rec.quotaExceeded),
+          cooldown_until: rec.cooldownUntil ? new Date(rec.cooldownUntil).toISOString() : null,
+          last_error: rec.lastError || '',
+          last_used_at: rec.lastUsedAt || null,
+          updated_at: rec.updatedAt || new Date().toISOString()
+        }),
+        signal: AbortSignal.timeout(6000)
+      });
+    } catch (e) { }
+  }
+}
+
+async function handleAiStatus(req, res) {
+  try {
+    const sb = supabaseConfig();
+    const keys = getGeminiKeys();
+    const limit = getGeminiDailyLimit();
+    const date = todayAiDate();
+    const now = Date.now();
+    if (!keys.length) {
+      return res.status(200).json({
+        status: 'SUCCESS',
+        data: { configured: false, keys: [], totalLimit: limit, totalUsed: 0, totalRemaining: 0, available: false, date }
+      });
+    }
+    const usageMap = await readAiUsageMap(sb, date);
+    const keysStatus = keys.map(k => {
+      const u = usageMap.get(k.keyId) || { count: 0, quotaExceeded: false, cooldownUntil: 0, lastError: '', lastUsedAt: null };
+      const exhausted = Boolean(u.quotaExceeded) || (u.count || 0) >= limit;
+      const cooling = (u.cooldownUntil || 0) > now;
+      const remaining = exhausted ? 0 : Math.max(0, limit - (u.count || 0));
+      const status = exhausted ? 'habis' : cooling ? 'cooldown' : 'siap';
+      return {
+        label: k.label,
+        last4: k.last4,
+        used: u.count || 0,
+        limit,
+        remaining,
+        quotaExceeded: Boolean(u.quotaExceeded),
+        cooldownUntil: u.cooldownUntil || 0,
+        cooldownActive: cooling,
+        status,
+        lastError: u.lastError || '',
+        lastUsedAt: u.lastUsedAt || null
+      };
+    });
+    const totalRemaining = keysStatus.reduce((acc, k) => acc + k.remaining, 0);
+    const totalUsed = keysStatus.reduce((acc, k) => acc + k.used, 0);
+    return res.status(200).json({
+      status: 'SUCCESS',
+      data: {
+        configured: true,
+        keys: keysStatus,
+        totalLimit: limit * keys.length,
+        totalUsed,
+        totalRemaining,
+        available: keysStatus.some(k => k.status === 'siap'),
+        model: process.env.GEMINI_MODEL || 'auto (lite)',
+        date
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({ status: 'ERROR', message: err.message });
+  }
+}
+
 async function handleAiAnswer(req, res) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST');
@@ -775,8 +964,8 @@ async function handleAiAnswer(req, res) {
     if (!question || !localAnswer) {
       return res.status(400).json({ status: 'ERROR', message: 'question dan localAnswer wajib diisi' });
     }
-    const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
-    if (!apiKey) {
+    const keys = getGeminiKeys();
+    if (!keys.length) {
       return res.status(200).json({ status: 'SUCCESS', data: { ok: false, configured: false, reason: 'GEMINI_API_KEY belum diatur di environment server.' } });
     }
 
@@ -823,7 +1012,6 @@ ${JSON.stringify({ jawabanLokal: compactAnswer, sumber: compactSources })}
 Jawaban akhir:`;
 
     const configuredModel = String(process.env.GEMINI_MODEL || '').trim();
-    // Prioritaskan model lite/hemat kuota
     const candidateModels = [...new Set([
       configuredModel,
       'gemini-flash-lite-latest',
@@ -845,50 +1033,152 @@ Jawaban akhir:`;
       }
     };
 
+    const sb = supabaseConfig();
+    const date = todayAiDate();
+    const limit = getGeminiDailyLimit();
+    const now = Date.now();
+    const usageMap = await readAiUsageMap(sb, date);
     let aiText = '';
     let usedModel = '';
+    let usedKey = null;
+    let usedUsage = null;
     let lastError = '';
-    for (const model of candidateModels) {
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
-        const resp = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(20000)
-        });
-        if (!resp.ok) {
-          lastError = `HTTP ${resp.status}`;
-          continue;
+
+    for (const keyInfo of keys) {
+      const prevUsage = usageMap.get(keyInfo.keyId) || { count: 0, quotaExceeded: false, cooldownUntil: 0, lastError: '', lastUsedAt: null };
+      const exhausted = Boolean(prevUsage.quotaExceeded) || (prevUsage.count || 0) >= limit;
+      const cooling = (prevUsage.cooldownUntil || 0) > now;
+      if (exhausted || cooling) {
+        lastError = `${keyInfo.label} (…${keyInfo.last4}) ${exhausted ? 'kuota habis' : 'sedang cooldown'}`;
+        continue;
+      }
+
+      let keyBlocked = false;
+      for (const model of candidateModels) {
+        try {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(keyInfo.key)}`;
+          const resp = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(20000)
+          });
+          if (resp.ok) {
+            const json = await resp.json();
+            const parts = json?.candidates?.[0]?.content?.parts || [];
+            const text = parts.filter(p => typeof p.text === 'string' && !p.thought).map(p => p.text).join('').trim();
+            if (text) {
+              aiText = text;
+              usedModel = model;
+              usedKey = keyInfo;
+              usedUsage = prevUsage;
+              break;
+            }
+            lastError = `${keyInfo.label}: respons kosong`;
+            continue;
+          }
+          const errText = await resp.text().catch(() => '');
+          lastError = `${keyInfo.label} model ${model}: HTTP ${resp.status}`;
+          if (resp.status === 429 || resp.status === 401 || resp.status === 403) {
+            const isDaily = resp.status === 429 && /(per\s*day|daily|perday|\brpd\b|free_tier|quota.*day|day.*quota)/i.test(errText);
+            const cooldownMs = resp.status === 429 ? (isDaily ? 24 * 60 * 60 * 1000 : 5 * 60 * 1000) : 60 * 60 * 1000;
+            const failRec = {
+              id: `${date}|${keyInfo.keyId}`,
+              key_id: keyInfo.keyId,
+              date,
+              label: keyInfo.label,
+              last4: keyInfo.last4,
+              count: prevUsage.count || 0,
+              quotaExceeded: isDaily,
+              cooldownUntil: now + cooldownMs,
+              lastError: `${lastError}${errText ? ' ' + errText.replace(/\s+/g, ' ').slice(0, 140) : ''}`,
+              lastUsedAt: prevUsage.lastUsedAt || null,
+              updatedAt: new Date().toISOString()
+            };
+            usageMap.set(keyInfo.keyId, failRec);
+            await saveAiUsageRecord(sb, failRec);
+            keyBlocked = true;
+            break;
+          }
+        } catch (err) {
+          lastError = `${keyInfo.label} model ${model}: ${err.message}`;
         }
-        const json = await resp.json();
-        const parts = json?.candidates?.[0]?.content?.parts || [];
-        const text = parts.filter(p => typeof p.text === 'string' && !p.thought).map(p => p.text).join('').trim();
-        if (text) { aiText = text; usedModel = model; break; }
-      } catch (err) {
-        lastError = err.message;
+      }
+
+      if (aiText) break;
+      if (!keyBlocked) {
+        const failRec = {
+          id: `${date}|${keyInfo.keyId}`,
+          key_id: keyInfo.keyId,
+          date,
+          label: keyInfo.label,
+          last4: keyInfo.last4,
+          count: prevUsage.count || 0,
+          quotaExceeded: false,
+          cooldownUntil: now + 30000,
+          lastError: lastError.slice(0, 200),
+          lastUsedAt: prevUsage.lastUsedAt || null,
+          updatedAt: new Date().toISOString()
+        };
+        usageMap.set(keyInfo.keyId, failRec);
+        await saveAiUsageRecord(sb, failRec);
       }
     }
 
-    if (!aiText) {
-      return res.status(200).json({ status: 'SUCCESS', data: { ok: false, configured: true, reason: lastError || 'Gemini tidak merespons' } });
+    if (!aiText || !usedKey) {
+      return res.status(200).json({ status: 'SUCCESS', data: { ok: false, configured: true, reason: lastError || 'Semua API key Gemini sedang tidak tersedia.' } });
     }
 
-    // Bersihkan markdown sederhana agar cocok dengan tampilan chat teks polos
+    // Bersihkan markdown sederhana
     aiText = aiText
       .replace(/\*\*(.*?)\*\*/g, '$1')
       .replace(/^#{1,6}\s+/gm, '')
       .replace(/```[\s\S]*?```/g, '')
       .trim();
 
-    // Validasi angka penting dari jawaban lokal tetap ada (mencegah AI mengubah fakta/angka)
+    // Catat pemakaian kuota (request berhasil)
+    const newCount = (usedUsage.count || 0) + 1;
+    const successRec = {
+      id: `${date}|${usedKey.keyId}`,
+      key_id: usedKey.keyId,
+      date,
+      label: usedKey.label,
+      last4: usedKey.last4,
+      count: newCount,
+      quotaExceeded: false,
+      cooldownUntil: 0,
+      lastError: '',
+      lastUsedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    usageMap.set(usedKey.keyId, successRec);
+    await saveAiUsageRecord(sb, successRec);
+
+    // Validasi angka penting dari jawaban lokal tetap ada
     const numberTokens = (localAnswer.match(/\d[\d.,]{1,}/g) || []).filter(t => t.replace(/[^\d]/g, '').length >= 2);
     const missingNumbers = numberTokens.filter(t => !aiText.includes(t.replace(/,/g, '.')) && !aiText.includes(t));
     if (missingNumbers.length > 0 || aiText.length < 25) {
-      return res.status(200).json({ status: 'SUCCESS', data: { ok: false, configured: true, reason: 'Validasi angka gagal; memakai jawaban lokal.', model: usedModel } });
+      return res.status(200).json({
+        status: 'SUCCESS',
+        data: { ok: false, configured: true, reason: 'Validasi angka gagal; memakai jawaban lokal.', model: usedModel, key: { label: usedKey.label, last4: usedKey.last4, remaining: Math.max(0, limit - newCount), limit } }
+      });
     }
 
-    return res.status(200).json({ status: 'SUCCESS', data: { ok: true, configured: true, answer: aiText, model: usedModel } });
+    return res.status(200).json({
+      status: 'SUCCESS',
+      data: {
+        ok: true,
+        configured: true,
+        answer: aiText,
+        model: usedModel,
+        key: {
+          label: usedKey.label,
+          last4: usedKey.last4,
+          remaining: Math.max(0, limit - newCount),
+          limit
+        }
+      }
+    });
   } catch (err) {
     return res.status(500).json({ status: 'ERROR', message: err.message });
   }
@@ -904,6 +1194,7 @@ export async function handleCopilotApi(req, res) {
     if (action === 'kegiatan-comments') return await handleKegiatanComments(req, res, query);
     if (action === 'reading-history') return await handleReadingHistory(req, res, query);
     if (action === 'ai-answer') return await handleAiAnswer(req, res);
+    if (action === 'ai-status') return await handleAiStatus(req, res);
     return res.status(404).json({ status: 'ERROR', message: 'Action API Copilot tidak ditemukan' });
   } catch (err) {
     return res.status(500).json({ status: 'ERROR', message: err.message });
