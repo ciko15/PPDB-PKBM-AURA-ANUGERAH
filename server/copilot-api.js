@@ -760,6 +760,115 @@ async function handleReadingHistory(req, res, query) {
   }
 }
 
+// ==================== AI MODE (GEMINI) ====================
+async function handleAiAnswer(req, res) {
+  if (req.method !== 'POST') {
+    res.setHeader('Allow', 'POST');
+    return res.status(405).json({ status: 'ERROR', message: 'Method Not Allowed' });
+  }
+  try {
+    const body = parseBody(req);
+    const question = String(body.question || '').trim();
+    const localAnswer = String(body.localAnswer || '').trim().slice(0, 12000);
+    const intent = String(body.intent || '').trim();
+    const sources = Array.isArray(body.sources) ? body.sources.slice(0, 12) : [];
+    if (!question || !localAnswer) {
+      return res.status(400).json({ status: 'ERROR', message: 'question dan localAnswer wajib diisi' });
+    }
+    const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
+    if (!apiKey) {
+      return res.status(200).json({ status: 'SUCCESS', data: { ok: false, configured: false, reason: 'GEMINI_API_KEY belum diatur di environment server.' } });
+    }
+
+    const promptText = `Kamu adalah "Copilot Belajar PKBM", asisten belajar untuk siswa PKBM Aura Anugerah.
+
+Tugas: Jawab pertanyaan pengguna dengan bahasa Indonesia yang jelas, ramah, runtut, dan mudah dipahami. Gunakan HANYA data referensi di bawah.
+
+Aturan wajib:
+1. Jawab langsung pertanyaan pengguna terlebih dahulu, baru jelaskan kaitannya dengan sumber referensi.
+2. Jangan menambah fakta yang tidak ada di data referensi. Jangan mengarang judul buku, halaman, NPSN, alamat, angka, atau rumus.
+3. Pertahankan semua angka, NPSN, alamat, nama, dan hasil perhitungan persis seperti data referensi.
+4. Cantumkan bagian akhir "📚 Kaitannya dengan sumber referensi:" dengan menyebut judul buku/mapel dan halaman yang benar-benar ada di data.
+5. Jika data referensi berupa daftar buku per mapel, rapikan menjadi penjelasan yang enak dibaca.
+6. Tulis teks polos tanpa markdown (** atau #). Boleh memakai emoji, baris baru, dan daftar bernomor/bullet •.
+7. Jika data referensi menyatakan informasi belum tersedia, sampaikan dengan jujur.
+
+Pertanyaan pengguna:
+${question}
+
+Data referensi (jawaban lokal + sumber):
+${JSON.stringify({ intent, localAnswer, sources })}
+
+Tulis jawaban akhir sekarang:`;
+
+    const configuredModel = String(process.env.GEMINI_MODEL || '').trim();
+    const candidateModels = [...new Set([
+      configuredModel,
+      'gemini-3-flash-preview',
+      'gemini-3.1-flash-lite',
+      'gemini-flash-latest',
+      'gemini-2.5-flash',
+      'gemini-2.0-flash',
+      'gemini-1.5-flash'
+    ].filter(Boolean))];
+
+    const payload = {
+      contents: [{ role: 'user', parts: [{ text: promptText }] }],
+      generationConfig: {
+        temperature: 0.2,
+        maxOutputTokens: 1200
+      }
+    };
+
+    let aiText = '';
+    let usedModel = '';
+    let lastError = '';
+    for (const model of candidateModels) {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(20000)
+        });
+        if (!resp.ok) {
+          lastError = `HTTP ${resp.status}`;
+          continue;
+        }
+        const json = await resp.json();
+        const parts = json?.candidates?.[0]?.content?.parts || [];
+        const text = parts.filter(p => typeof p.text === 'string' && !p.thought).map(p => p.text).join('').trim();
+        if (text) { aiText = text; usedModel = model; break; }
+      } catch (err) {
+        lastError = err.message;
+      }
+    }
+
+    if (!aiText) {
+      return res.status(200).json({ status: 'SUCCESS', data: { ok: false, configured: true, reason: lastError || 'Gemini tidak merespons' } });
+    }
+
+    // Bersihkan markdown sederhana agar cocok dengan tampilan chat teks polos
+    aiText = aiText
+      .replace(/\*\*(.*?)\*\*/g, '$1')
+      .replace(/^#{1,6}\s+/gm, '')
+      .replace(/```[\s\S]*?```/g, '')
+      .trim();
+
+    // Validasi angka penting dari jawaban lokal tetap ada (mencegah AI mengubah fakta/angka)
+    const numberTokens = (localAnswer.match(/\d[\d.,]{1,}/g) || []).filter(t => t.replace(/[^\d]/g, '').length >= 2);
+    const missingNumbers = numberTokens.filter(t => !aiText.includes(t.replace(/,/g, '.')) && !aiText.includes(t));
+    if (missingNumbers.length > 0 || aiText.length < 25) {
+      return res.status(200).json({ status: 'SUCCESS', data: { ok: false, configured: true, reason: 'Validasi angka gagal; memakai jawaban lokal.', model: usedModel } });
+    }
+
+    return res.status(200).json({ status: 'SUCCESS', data: { ok: true, configured: true, answer: aiText, model: usedModel } });
+  } catch (err) {
+    return res.status(500).json({ status: 'ERROR', message: err.message });
+  }
+}
+
 export async function handleCopilotApi(req, res) {
   const query = req.query || {};
   const action = String(query.action || '').trim();
@@ -769,6 +878,7 @@ export async function handleCopilotApi(req, res) {
     if (action === 'copilot-history') return await handleCopilotHistory(req, res, query);
     if (action === 'kegiatan-comments') return await handleKegiatanComments(req, res, query);
     if (action === 'reading-history') return await handleReadingHistory(req, res, query);
+    if (action === 'ai-answer') return await handleAiAnswer(req, res);
     return res.status(404).json({ status: 'ERROR', message: 'Action API Copilot tidak ditemukan' });
   } catch (err) {
     return res.status(500).json({ status: 'ERROR', message: err.message });

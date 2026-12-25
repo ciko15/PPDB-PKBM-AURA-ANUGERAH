@@ -1,5 +1,13 @@
 # Changelog SIGAP AURA
 
+## [2.1.0] - 2026-12-25
+
+### Fitur Baru
+- Mode AI Gemini opsional pada Copilot (toggle AI Gemini / Lokal) dengan fallback otomatis ke mesin lokal.
+- Validasi angka/fakta jawaban AI terhadap jawaban lokal.
+- Routing pertanyaan profil sekolah (NPSN, alamat, visi/misi, kepala sekolah, kontak, program) ke data Profil Lembaga.
+- Perbaikan ringkasan materi per mapel, topik buku, dan pemecah singkatan.
+
 ## [2.0.0] - 2026-12-25
 
 ### Fitur Baru

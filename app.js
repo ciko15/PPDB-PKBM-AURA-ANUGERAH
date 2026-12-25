@@ -1,5 +1,5 @@
 // Versi Aplikasi
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 const APP_BUILD_DATE = '2026-12-25';
 window.APP_VERSION = APP_VERSION;
 
@@ -8879,6 +8879,7 @@ function renderCopilotContextBar() {
       ? `Tanya materi dari ${selected.length} buku terpilih...`
       : 'Tanya materi apa saja...';
   });
+  if (typeof updateCopilotAiModeUI === 'function') updateCopilotAiModeUI();
   if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
 }
 
@@ -14788,12 +14789,75 @@ let copilotSharedHistoryList = [];
 let copilotSharedHistoryMap = new Map();
 let copilotSharedHistoryLoaded = false;
 const COPILOT_ANSWER_ENGINE_VERSION = '2026-12-25-v10';
+let copilotAiMode = (() => { try { return localStorage.getItem('ppdb_copilot_ai_mode') !== '0'; } catch (e) { return true; } })();
+let copilotAiAvailable = true;
+
+function getCopilotCacheVersion() {
+  return `${COPILOT_ANSWER_ENGINE_VERSION}${copilotAiMode ? '-ai' : '-local'}`;
+}
+
+function updateCopilotAiModeUI() {
+  const pageBtn = document.getElementById('btn-copilot-ai-page');
+  const widgetBtn = document.getElementById('btn-copilot-ai-widget');
+  const labelPage = copilotAiMode
+    ? (copilotAiAvailable ? '✨ AI Gemini: ON' : '✨ AI Gemini: OFF')
+    : 'Lokal: ON';
+  const labelWidget = copilotAiMode ? (copilotAiAvailable ? '✨ AI: ON' : '✨ AI: OFF') : 'Lokal';
+  if (pageBtn) {
+    pageBtn.textContent = labelPage;
+    pageBtn.style.color = copilotAiMode && copilotAiAvailable ? '#7c3aed' : 'var(--text-muted)';
+    pageBtn.style.fontWeight = '700';
+  }
+  if (widgetBtn) {
+    widgetBtn.textContent = labelWidget;
+    widgetBtn.style.color = copilotAiMode && copilotAiAvailable ? '#7c3aed' : 'var(--text-muted)';
+  }
+}
+
+function toggleCopilotAiMode() {
+  copilotAiMode = !copilotAiMode;
+  try { localStorage.setItem('ppdb_copilot_ai_mode', copilotAiMode ? '1' : '0'); } catch (e) { }
+  updateCopilotAiModeUI();
+}
+
+async function askGeminiCopilot(question, localResult) {
+  try {
+    const res = await fetch('/api/copilot?action=ai-answer', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question,
+        localAnswer: localResult.answer || '',
+        sources: localResult.sources || [],
+        intent: localResult.intent || ''
+      })
+    });
+    const cType = res.headers.get('content-type') || '';
+    if (!res.ok || !cType.includes('application/json')) return null;
+    const json = await res.json();
+    const data = json && json.status === 'SUCCESS' ? json.data : null;
+    if (!data) return null;
+    if (data.configured === false || (data.reason && /(401|403|api key not valid|tidak valid|unauth)/i.test(String(data.reason)))) {
+      copilotAiAvailable = false;
+      updateCopilotAiModeUI();
+      return null;
+    }
+    if (data.ok && data.answer) {
+      copilotAiAvailable = true;
+      updateCopilotAiModeUI();
+      return data.answer;
+    }
+    return null;
+  } catch (e) {
+    return null;
+  }
+}
 
 // ---------- Cache & Riwayat Pertanyaan Bersama (Semua Pengguna) ----------
 async function findSharedCopilotAnswer(question, scopeIds) {
   try {
     const bookIdsParam = Array.isArray(scopeIds) && scopeIds.length ? scopeIds.map(String).sort().join(',') : '';
-    const url = `/api/copilot?action=copilot-history&match=1&q=${encodeURIComponent(question)}&bookIds=${encodeURIComponent(bookIdsParam)}&v=${encodeURIComponent(COPILOT_ANSWER_ENGINE_VERSION)}`;
+    const url = `/api/copilot?action=copilot-history&match=1&q=${encodeURIComponent(question)}&bookIds=${encodeURIComponent(bookIdsParam)}&v=${encodeURIComponent(getCopilotCacheVersion())}`;
     const res = await fetch(url);
     const cType = res.headers.get('content-type') || '';
     if (!res.ok || !cType.includes('application/json')) return null;
@@ -14819,7 +14883,7 @@ async function saveSharedCopilotAnswer(question, result, scopeIds) {
         userId: typeof getCurrentUserId === 'function' ? getCurrentUserId() : '',
         userName: currentUser ? (currentUser.nama || '') : '',
         userRole: currentUser ? (currentUser.role || '') : '',
-        engineVersion: COPILOT_ANSWER_ENGINE_VERSION
+        engineVersion: getCopilotCacheVersion()
       })
     });
     if (res.ok) multiExtraSourcesLoaded = false; // agar forum Q&A baru ikut jadi sumber berikutnya
@@ -15520,14 +15584,21 @@ async function copilotAsk(question) {
         });
       } else {
         const res = window.PKBM_TUTOR.answerMultiQuestion(idx, q, { bookIds: scopeIds });
+        let finalAnswerText = res.answer;
+        if (res.ok && copilotAiMode && copilotAiAvailable) {
+          setCopilotIndexStatus('Menyusun jawaban AI...', 'busy');
+          const aiAnswer = await askGeminiCopilot(q, res);
+          if (aiAnswer) finalAnswerText = aiAnswer;
+        }
+        const finalResult = { ...res, answer: finalAnswerText };
         copilotChatMessages.push({
           role: 'assistant',
-          text: res.answer,
+          text: finalAnswerText,
           sources: res.sources || [],
           suggestions: res.suggestions || []
         });
         // Simpan ke riwayat bersama agar pertanyaan sama dari pengguna lain bisa dijawab cepat
-        if (res.ok) saveSharedCopilotAnswer(q, res, scopeIds);
+        if (res.ok) saveSharedCopilotAnswer(q, finalResult, scopeIds);
       }
     }
   } catch (err) {
