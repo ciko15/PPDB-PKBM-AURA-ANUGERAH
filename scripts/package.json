@@ -1,0 +1,12 @@
+{
+  "name": "pkbm-book-extractor",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Tooling lokal ekstraksi teks & OCR buku (tidak dipakai runtime Vercel)",
+  "dependencies": {
+    "canvas": "^3.2.5",
+    "pdfjs-dist": "^4.10.38",
+    "tesseract.js": "^7.0.0"
+  }
+}

@@ -48,6 +48,15 @@ Urutan sumber teks di frontend:
 
 ## 3. Ekstraksi Semua Buku
 
+Tooling ekstraksi/OCR (`canvas`, `pdfjs-dist`, `tesseract.js`) dipisah di `scripts/package.json`
+agar tidak ikut terinstall di build Vercel. Install sekali di mesin lokal:
+
+```bash
+npm run install:extract
+```
+
+Lalu jalankan ekstraksi:
+
 ```bash
 npm run extract:books          # dari buku_database_seed.json
 npm run extract:books:sheet    # katalog terbaru dari Google Sheet "Buku"
