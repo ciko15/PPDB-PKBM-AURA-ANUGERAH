@@ -413,21 +413,19 @@
       return String(a.bookName).localeCompare(String(b.bookName));
     });
     const levelBooks = level ? allBooks.filter(b => String(b.jenjang || '').toLowerCase() === level.toLowerCase()) : [];
-    const booksToShow = level && levelBooks.length ? levelBooks : allBooks;
-    const lines = [];
     if (level && !levelBooks.length) {
-      lines.push(`Belum ada buku ${subjectLabel} untuk jenjang ${levelLabel} (${level}) di perpustakaan saat ini.`);
-      // Info mapel apa saja yang tersedia di jenjang yang diminta
-      const levelSubjects = [...new Set(index.chunks
-        .filter(c => (!c.sourceType || c.sourceType === 'book') && normalizeText(c.jenjang || '') === level.toLowerCase() && c.mapel)
-        .map(c => c.mapel))];
-      if (levelSubjects.length) {
-        lines.push(`Buku jenjang ${levelLabel} (${level}) yang tersedia saat ini: ${levelSubjects.join(', ')}.`);
-      }
-      const levelsAvailable = [...new Set(allBooks.map(b => b.jenjang).filter(Boolean))];
-      lines.push('');
-      lines.push(`Sebagai referensi, buku ${subjectLabel} yang tersedia saat ini (${levelsAvailable.join(', ') || 'jenjang lain'}):`);
-    } else if (level) {
+      return {
+        ok: false,
+        intent: 'subject_list',
+        answer: `Belum ada buku ${subjectLabel} untuk jenjang ${levelLabel} (${level}) di perpustakaan.`,
+        sources: [],
+        keywords: [],
+        suggestions: []
+      };
+    }
+    const booksToShow = level ? levelBooks : allBooks;
+    const lines = [];
+    if (level) {
       lines.push(`Berikut materi ${subjectLabel} untuk jenjang ${levelLabel} (${level}) yang tersedia di perpustakaan:`);
     } else {
       lines.push(`Berikut materi ${subjectLabel} yang tersedia di perpustakaan:`);
@@ -454,9 +452,6 @@
     const firstTopic = booksToShow[0]
       ? getBookTopics(booksToShow[0], 6).find(t => t.length >= 5 && !isSubjectOrLevelToken(t))
       : null;
-    if (level && !levelBooks.length) {
-      lines.push(`Jika Anda membutuhkan modul ${subjectLabel} jenjang ${levelLabel}, silakan minta Admin menambahkan buku/modul tersebut ke perpustakaan.`);
-    }
     lines.push(`Klik salah satu sumber di bawah untuk mulai membaca. Anda juga bisa bertanya tentang topik tertentu${firstTopic ? `, misalnya: "jelaskan tentang ${firstTopic}"` : ''}.`);
     const sources = booksToShow.map(b => ({
       bookId: b.bookId,
