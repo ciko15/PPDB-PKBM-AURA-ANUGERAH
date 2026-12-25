@@ -1,5 +1,13 @@
 # Changelog SIGAP AURA
 
+## [2.1.1] - 2026-12-25
+
+### Optimasi AI Gemini
+- AI hanya dipakai untuk pertanyaan materi pembelajaran (multi_qa); info sekolah, hitungan, dan daftar mapel tetap lokal exact.
+- Prompt ringkas, output maksimal 650 token, prioritas model lite.
+- Batas 30 panggilan AI/hari per akun + cache jawaban bersama lintas pengguna.
+- Guardrail pertanyaan di luar cakupan sekolah/pembelajaran.
+
 ## [2.1.0] - 2026-12-25
 
 ### Fitur Baru

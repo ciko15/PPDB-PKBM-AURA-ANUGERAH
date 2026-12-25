@@ -1,5 +1,5 @@
 // Versi Aplikasi
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.1.1';
 const APP_BUILD_DATE = '2026-12-25';
 window.APP_VERSION = APP_VERSION;
 
@@ -14791,6 +14791,36 @@ let copilotSharedHistoryLoaded = false;
 const COPILOT_ANSWER_ENGINE_VERSION = '2026-12-25-v10';
 let copilotAiMode = (() => { try { return localStorage.getItem('ppdb_copilot_ai_mode') !== '0'; } catch (e) { return true; } })();
 let copilotAiAvailable = true;
+const COPILOT_AI_DAILY_LIMIT = 30;
+
+function getCopilotAiUsageKey() {
+  return `ppdb_copilot_ai_usage_${getCurrentUserId()}`;
+}
+
+function getCopilotAiDailyUsage() {
+  try {
+    const raw = localStorage.getItem(getCopilotAiUsageKey());
+    const parsed = raw ? JSON.parse(raw) : null;
+    const today = new Date().toISOString().slice(0, 10);
+    if (!parsed || parsed.date !== today) return { date: today, count: 0 };
+    return { date: today, count: parseInt(parsed.count, 10) || 0 };
+  } catch (e) {
+    return { date: new Date().toISOString().slice(0, 10), count: 0 };
+  }
+}
+
+function canUseCopilotAiToday() {
+  return getCopilotAiDailyUsage().count < COPILOT_AI_DAILY_LIMIT;
+}
+
+function incrementCopilotAiUsage() {
+  try {
+    const usage = getCopilotAiDailyUsage();
+    usage.count += 1;
+    localStorage.setItem(getCopilotAiUsageKey(), JSON.stringify(usage));
+    updateCopilotAiModeUI();
+  } catch (e) { }
+}
 
 function getCopilotCacheVersion() {
   return `${COPILOT_ANSWER_ENGINE_VERSION}${copilotAiMode ? '-ai' : '-local'}`;
@@ -14799,18 +14829,24 @@ function getCopilotCacheVersion() {
 function updateCopilotAiModeUI() {
   const pageBtn = document.getElementById('btn-copilot-ai-page');
   const widgetBtn = document.getElementById('btn-copilot-ai-widget');
+  const usage = getCopilotAiDailyUsage();
+  const quotaLeft = Math.max(0, COPILOT_AI_DAILY_LIMIT - usage.count);
+  const aiReady = copilotAiMode && copilotAiAvailable && quotaLeft > 0;
   const labelPage = copilotAiMode
-    ? (copilotAiAvailable ? '✨ AI Gemini: ON' : '✨ AI Gemini: OFF')
+    ? (copilotAiAvailable ? `✨ AI Gemini: ON${quotaLeft <= 0 ? ' (kuota habis)' : ''}` : '✨ AI Gemini: OFF')
     : 'Lokal: ON';
   const labelWidget = copilotAiMode ? (copilotAiAvailable ? '✨ AI: ON' : '✨ AI: OFF') : 'Lokal';
+  const titleText = `Mode AI Gemini. Sisa kuota AI hari ini: ${quotaLeft}/${COPILOT_AI_DAILY_LIMIT}. Jika habis/limit, otomatis memakai mesin lokal.`;
   if (pageBtn) {
     pageBtn.textContent = labelPage;
-    pageBtn.style.color = copilotAiMode && copilotAiAvailable ? '#7c3aed' : 'var(--text-muted)';
+    pageBtn.title = titleText;
+    pageBtn.style.color = aiReady ? '#7c3aed' : 'var(--text-muted)';
     pageBtn.style.fontWeight = '700';
   }
   if (widgetBtn) {
     widgetBtn.textContent = labelWidget;
-    widgetBtn.style.color = copilotAiMode && copilotAiAvailable ? '#7c3aed' : 'var(--text-muted)';
+    widgetBtn.title = titleText;
+    widgetBtn.style.color = aiReady ? '#7c3aed' : 'var(--text-muted)';
   }
 }
 
@@ -15585,10 +15621,15 @@ async function copilotAsk(question) {
       } else {
         const res = window.PKBM_TUTOR.answerMultiQuestion(idx, q, { bookIds: scopeIds });
         let finalAnswerText = res.answer;
-        if (res.ok && copilotAiMode && copilotAiAvailable) {
+        // AI Gemini hanya dipakai untuk pertanyaan materi (multi_qa) agar kuota hemat & fakta sekolah/hitungan tetap dari mesin lokal
+        const aiEligible = res.ok && res.intent === 'multi_qa' && copilotAiMode && copilotAiAvailable && canUseCopilotAiToday();
+        if (aiEligible) {
           setCopilotIndexStatus('Menyusun jawaban AI...', 'busy');
           const aiAnswer = await askGeminiCopilot(q, res);
-          if (aiAnswer) finalAnswerText = aiAnswer;
+          if (aiAnswer) {
+            finalAnswerText = aiAnswer;
+            incrementCopilotAiUsage();
+          }
         }
         const finalResult = { ...res, answer: finalAnswerText };
         copilotChatMessages.push({

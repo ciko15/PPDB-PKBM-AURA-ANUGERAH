@@ -780,43 +780,61 @@ async function handleAiAnswer(req, res) {
       return res.status(200).json({ status: 'SUCCESS', data: { ok: false, configured: false, reason: 'GEMINI_API_KEY belum diatur di environment server.' } });
     }
 
-    const promptText = `Kamu adalah "Copilot Belajar PKBM", asisten belajar untuk siswa PKBM Aura Anugerah.
+    // Guardrail: AI hanya untuk pertanyaan pembelajaran berbasis materi/sumber sekolah
+    const allowedSourceTypes = new Set(['book', 'forum', 'kegiatan_comment']);
+    const hasTrustedLearningSource = sources.some(s => s && allowedSourceTypes.has(String(s.sourceType || 'book')));
+    if (intent !== 'multi_qa' || !hasTrustedLearningSource) {
+      return res.status(200).json({ status: 'SUCCESS', data: { ok: false, configured: true, reason: 'Di luar cakupan AI belajar; memakai jawaban lokal.' } });
+    }
+    if (/\b(politik|pemilu|capres|cawapres|partai|judi|slot|togel|game|gim|film|drakor|zodiak|ramalan|pacaran|pacar|resep\s+masakan|coding|programming|source\s*code|password|api\s*key|token|data\s+siswa|nilai\s+siswa|rapor\s+siswa|nik\s+siswa)\b/i.test(question)) {
+      return res.status(200).json({ status: 'SUCCESS', data: { ok: false, configured: true, reason: 'Pertanyaan di luar cakupan sekolah/pembelajaran.' } });
+    }
 
-Tugas: Jawab pertanyaan pengguna dengan bahasa Indonesia yang jelas, ramah, runtut, dan mudah dipahami. Gunakan HANYA data referensi di bawah.
+    const compactAnswer = localAnswer.slice(0, 3200);
+    const compactSources = sources.slice(0, 5).map(s => ({
+      nama: s.bookName || '',
+      mapel: s.mapel || '',
+      halaman: s.page || null,
+      jenis: s.sourceType || 'book',
+      label: s.sourceLabel || ''
+    }));
 
-Aturan wajib:
-1. Jawab langsung pertanyaan pengguna terlebih dahulu, baru jelaskan kaitannya dengan sumber referensi.
-2. Jangan menambah fakta yang tidak ada di data referensi. Jangan mengarang judul buku, halaman, NPSN, alamat, angka, atau rumus.
-3. Pertahankan semua angka, NPSN, alamat, nama, dan hasil perhitungan persis seperti data referensi.
-4. Cantumkan bagian akhir "📚 Kaitannya dengan sumber referensi:" dengan menyebut judul buku/mapel dan halaman yang benar-benar ada di data.
-5. Jika data referensi berupa daftar buku per mapel, rapikan menjadi penjelasan yang enak dibaca.
-6. Tulis teks polos tanpa markdown (** atau #). Boleh memakai emoji, baris baru, dan daftar bernomor/bullet •.
-7. Jika data referensi menyatakan informasi belum tersedia, sampaikan dengan jujur.
+    const promptText = `Kamu "Copilot Belajar PKBM". Jawab pertanyaan siswa dengan bahasa Indonesia yang jelas, ramah, dan ringkas (maksimal ±160 kata). Gunakan HANYA data referensi di bawah.
 
-Pertanyaan pengguna:
-${question}
+Aturan:
+1. Jawab langsung pertanyaannya dulu, lalu bagian akhir "📚 Kaitannya dengan sumber referensi:".
+2. Jangan menambah fakta, judul, halaman, angka, atau rumus di luar data referensi.
+3. Pertahankan angka/nama/alamat persis seperti data referensi.
+4. Teks polos tanpa markdown (** atau #). Boleh emoji dan bullet •.
+5. Jika data belum tersedia, bilang jujur.
 
-Data referensi (jawaban lokal + sumber):
-${JSON.stringify({ intent, localAnswer, sources })}
+Pertanyaan: ${question}
 
-Tulis jawaban akhir sekarang:`;
+Data referensi:
+${JSON.stringify({ jawabanLokal: compactAnswer, sumber: compactSources })}
+
+Jawaban akhir:`;
 
     const configuredModel = String(process.env.GEMINI_MODEL || '').trim();
+    // Prioritaskan model lite/hemat kuota
     const candidateModels = [...new Set([
       configuredModel,
-      'gemini-3-flash-preview',
+      'gemini-flash-lite-latest',
+      'gemini-2.5-flash-lite',
+      'gemini-2.0-flash-lite',
       'gemini-3.1-flash-lite',
+      'gemini-3-flash-preview',
       'gemini-flash-latest',
       'gemini-2.5-flash',
-      'gemini-2.0-flash',
       'gemini-1.5-flash'
-    ].filter(Boolean))];
+    ].filter(Boolean))].slice(0, 5);
 
     const payload = {
       contents: [{ role: 'user', parts: [{ text: promptText }] }],
       generationConfig: {
         temperature: 0.2,
-        maxOutputTokens: 1200
+        maxOutputTokens: 650,
+        candidateCount: 1
       }
     };
 
