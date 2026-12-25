@@ -14788,7 +14788,7 @@ let copilotChatLoadedUserId = null;
 let copilotSharedHistoryList = [];
 let copilotSharedHistoryMap = new Map();
 let copilotSharedHistoryLoaded = false;
-const COPILOT_ANSWER_ENGINE_VERSION = '2026-12-25-v14';
+const COPILOT_ANSWER_ENGINE_VERSION = '2026-12-25-v15';
 let copilotAiMode = (() => { try { return localStorage.getItem('ppdb_copilot_ai_mode') !== '0'; } catch (e) { return true; } })();
 let copilotAiAvailable = true;
 const COPILOT_AI_DAILY_LIMIT = 30;

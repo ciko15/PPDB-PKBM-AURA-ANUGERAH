@@ -44,7 +44,7 @@
 
   // Sinonim / perluasan kata kunci agar pertanyaan awam tetap menemukan materi yang tepat
   const SYNONYM_GROUPS = [
-    ['hitung', 'perhitungan', 'menghitung', 'dihitung', 'penghitungan', 'hitunglah', 'berhitung', 'aritmatika', 'aritmetika', 'bilangan', 'angka', 'operasi', 'penjumlahan', 'pengurangan', 'perkalian', 'pembagian', 'pecahan', 'persamaan', 'aljabar'],
+    ['hitung', 'perhitungan', 'menghitung', 'dihitung', 'penghitungan', 'hitunglah', 'berhitung', 'aritmatika', 'aritmetika', 'bilangan', 'angka', 'operasi', 'penjumlahan', 'pengurangan', 'perkalian', 'pembagian', 'pecahan'],
     ['tambah', 'penjumlahan', 'menjumlahkan', 'menambah', 'plus'],
     ['kurang', 'pengurangan', 'mengurangi', 'minus', 'selisih'],
     ['kali', 'perkalian', 'mengalikan', 'dikali', 'mengkalikan'],
@@ -52,7 +52,7 @@
     ['bilangan', 'angka', 'nomor', 'numerik', 'nilai'],
     ['pecahan', 'desimal', 'persen', 'persentase'],
     ['persamaan', 'aljabar', 'variabel', 'plsv', 'linear', 'pertidaksamaan'],
-    ['matematika', 'hitung', 'bilangan', 'operasi'],
+    ['matematika', 'bilangan', 'operasi'],
     ['fotosintesis', 'klorofil'],
     ['ekosistem', 'ekologi'],
     ['pancasila', 'sila', 'ideologi'],
