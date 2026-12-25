@@ -764,8 +764,66 @@ async function handleReadingHistory(req, res, query) {
 // ==================== AI MODE (GEMINI) ====================
 const AI_USAGE_FILE = path.join(process.cwd(), 'server', 'data', 'copilot_ai_usage.json');
 let aiUsageMemory = Object.create(null);
+const APPS_SCRIPT_API_URL = process.env.APPS_SCRIPT_URL || 'https://script.google.com/macros/s/AKfycbzVPoi7lg1ZW6SkD78awPwTLVB51HZQHGiV4R5hUmVD-hURswjVzVzNANX6wJGToYwT/exec';
+let aiDbKeysCache = { keys: null, fetchedAt: 0 };
 
-function getGeminiKeys() {
+function decorateGeminiKey(key, idx, extra = {}) {
+  const clean = String(key || '').trim();
+  return {
+    key: clean,
+    index: idx + 1,
+    label: extra.label || `Key ${idx + 1}`,
+    last4: clean.slice(-4),
+    keyId: crypto.createHash('sha256').update(clean).digest('hex').slice(0, 12),
+    limit: parseInt(extra.limit, 10) || getGeminiDailyLimit(),
+    gasUsed: parseInt(extra.gasUsed, 10) || 0,
+    source: extra.source || 'env',
+    dbId: extra.dbId || ''
+  };
+}
+
+// Ambil daftar API key dari menu Super Admin "Database & Kuota API Gemini" (Google Sheet via Apps Script)
+async function fetchGeminiKeysFromMenu() {
+  const now = Date.now();
+  if (aiDbKeysCache.keys && (now - aiDbKeysCache.fetchedAt) < 10000) return aiDbKeysCache.keys;
+  try {
+    const res = await fetch(APPS_SCRIPT_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'getApiKeys' }),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(12000)
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    const rawList = (json && json.success && Array.isArray(json.data)) ? json.data : [];
+    const keys = [];
+    const seen = new Set();
+    rawList.forEach(item => {
+      if (!item || !item.apiKey) return;
+      const status = String(item.status || 'Aktif').toLowerCase();
+      if (status === 'nonaktif' || status === 'non aktif' || status === 'disabled') return;
+      const key = String(item.apiKey).trim();
+      if (key.length <= 10 || seen.has(key)) return;
+      seen.add(key);
+      keys.push(decorateGeminiKey(key, keys.length, {
+        label: `Key ${keys.length + 1}`,
+        limit: item.limit,
+        gasUsed: item.terpakai,
+        source: 'db',
+        dbId: item.id || ''
+      }));
+    });
+    aiDbKeysCache = { keys, fetchedAt: now };
+    return keys;
+  } catch (e) {
+    console.warn('Gagal mengambil daftar API key dari menu Super Admin:', e.message);
+    if (aiDbKeysCache.keys) return aiDbKeysCache.keys;
+    return null;
+  }
+}
+
+function getGeminiKeysFromEnv() {
   const rawValues = [];
   if (process.env.GEMINI_API_KEY) rawValues.push(process.env.GEMINI_API_KEY);
   if (process.env.GEMINI_API_KEYS) rawValues.push(process.env.GEMINI_API_KEYS);
@@ -780,16 +838,29 @@ function getGeminiKeys() {
       const key = part.trim();
       if (key.length <= 10 || seen.has(key)) return;
       seen.add(key);
-      keys.push(key);
+      keys.push(decorateGeminiKey(key, keys.length, { source: 'env' }));
     });
   }
-  return keys.map((key, idx) => ({
-    key,
-    index: idx + 1,
-    label: `Key ${idx + 1}`,
-    last4: key.slice(-4),
-    keyId: crypto.createHash('sha256').update(key).digest('hex').slice(0, 12)
-  }));
+  return keys;
+}
+
+async function getActiveGeminiKeys() {
+  const menuKeys = await fetchGeminiKeysFromMenu();
+  if (menuKeys && menuKeys.length) return menuKeys;
+  return getGeminiKeysFromEnv();
+}
+
+async function incrementMenuKeyUsage(keyInfo) {
+  if (!keyInfo || keyInfo.source !== 'db' || !keyInfo.key) return;
+  try {
+    await fetch(APPS_SCRIPT_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'incrementKeyUsage', apiKey: keyInfo.key }),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(6000)
+    });
+  } catch (e) { }
 }
 
 function getGeminiDailyLimit() {
@@ -899,48 +970,53 @@ async function saveAiUsageRecord(sb, rec) {
 async function handleAiStatus(req, res) {
   try {
     const sb = supabaseConfig();
-    const keys = getGeminiKeys();
-    const limit = getGeminiDailyLimit();
+    const keys = await getActiveGeminiKeys();
+    const defaultLimit = getGeminiDailyLimit();
     const date = todayAiDate();
     const now = Date.now();
     if (!keys.length) {
       return res.status(200).json({
         status: 'SUCCESS',
-        data: { configured: false, keys: [], totalLimit: limit, totalUsed: 0, totalRemaining: 0, available: false, date }
+        data: { configured: false, keys: [], totalLimit: 0, totalUsed: 0, totalRemaining: 0, available: false, date }
       });
     }
     const usageMap = await readAiUsageMap(sb, date);
     const keysStatus = keys.map(k => {
+      const keyLimit = k.limit || defaultLimit;
       const u = usageMap.get(k.keyId) || { count: 0, quotaExceeded: false, cooldownUntil: 0, lastError: '', lastUsedAt: null };
-      const exhausted = Boolean(u.quotaExceeded) || (u.count || 0) >= limit;
+      const effectiveUsed = Math.max(u.count || 0, k.gasUsed || 0);
+      const exhausted = Boolean(u.quotaExceeded) || effectiveUsed >= keyLimit;
       const cooling = (u.cooldownUntil || 0) > now;
-      const remaining = exhausted ? 0 : Math.max(0, limit - (u.count || 0));
+      const remaining = exhausted ? 0 : Math.max(0, keyLimit - effectiveUsed);
       const status = exhausted ? 'habis' : cooling ? 'cooldown' : 'siap';
       return {
         label: k.label,
         last4: k.last4,
-        used: u.count || 0,
-        limit,
+        used: effectiveUsed,
+        limit: keyLimit,
         remaining,
         quotaExceeded: Boolean(u.quotaExceeded),
         cooldownUntil: u.cooldownUntil || 0,
         cooldownActive: cooling,
         status,
         lastError: u.lastError || '',
-        lastUsedAt: u.lastUsedAt || null
+        lastUsedAt: u.lastUsedAt || null,
+        source: k.source
       };
     });
     const totalRemaining = keysStatus.reduce((acc, k) => acc + k.remaining, 0);
     const totalUsed = keysStatus.reduce((acc, k) => acc + k.used, 0);
+    const totalLimit = keysStatus.reduce((acc, k) => acc + k.limit, 0);
     return res.status(200).json({
       status: 'SUCCESS',
       data: {
         configured: true,
         keys: keysStatus,
-        totalLimit: limit * keys.length,
+        totalLimit,
         totalUsed,
         totalRemaining,
         available: keysStatus.some(k => k.status === 'siap'),
+        source: keys[0].source === 'db' ? 'menu-super-admin' : 'environment',
         model: process.env.GEMINI_MODEL || 'auto (lite)',
         date
       }
@@ -964,9 +1040,9 @@ async function handleAiAnswer(req, res) {
     if (!question || !localAnswer) {
       return res.status(400).json({ status: 'ERROR', message: 'question dan localAnswer wajib diisi' });
     }
-    const keys = getGeminiKeys();
+    const keys = await getActiveGeminiKeys();
     if (!keys.length) {
-      return res.status(200).json({ status: 'SUCCESS', data: { ok: false, configured: false, reason: 'GEMINI_API_KEY belum diatur di environment server.' } });
+      return res.status(200).json({ status: 'SUCCESS', data: { ok: false, configured: false, reason: 'Belum ada API key Gemini di menu Super Admin maupun environment server.' } });
     }
 
     // Guardrail: AI hanya untuk pertanyaan pembelajaran berbasis materi/sumber sekolah
@@ -1045,8 +1121,10 @@ Jawaban akhir:`;
     let lastError = '';
 
     for (const keyInfo of keys) {
+      const keyLimit = keyInfo.limit || limit;
       const prevUsage = usageMap.get(keyInfo.keyId) || { count: 0, quotaExceeded: false, cooldownUntil: 0, lastError: '', lastUsedAt: null };
-      const exhausted = Boolean(prevUsage.quotaExceeded) || (prevUsage.count || 0) >= limit;
+      const effectivePrevUsed = Math.max(prevUsage.count || 0, keyInfo.gasUsed || 0);
+      const exhausted = Boolean(prevUsage.quotaExceeded) || effectivePrevUsed >= keyLimit;
       const cooling = (prevUsage.cooldownUntil || 0) > now;
       if (exhausted || cooling) {
         lastError = `${keyInfo.label} (…${keyInfo.last4}) ${exhausted ? 'kuota habis' : 'sedang cooldown'}`;
@@ -1153,6 +1231,7 @@ Jawaban akhir:`;
     };
     usageMap.set(usedKey.keyId, successRec);
     await saveAiUsageRecord(sb, successRec);
+    await incrementMenuKeyUsage(usedKey);
 
     // Validasi angka penting dari jawaban lokal tetap ada
     const numberTokens = (localAnswer.match(/\d[\d.,]{1,}/g) || []).filter(t => t.replace(/[^\d]/g, '').length >= 2);
@@ -1160,7 +1239,7 @@ Jawaban akhir:`;
     if (missingNumbers.length > 0 || aiText.length < 25) {
       return res.status(200).json({
         status: 'SUCCESS',
-        data: { ok: false, configured: true, reason: 'Validasi angka gagal; memakai jawaban lokal.', model: usedModel, key: { label: usedKey.label, last4: usedKey.last4, remaining: Math.max(0, limit - newCount), limit } }
+        data: { ok: false, configured: true, reason: 'Validasi angka gagal; memakai jawaban lokal.', model: usedModel, key: { label: usedKey.label, last4: usedKey.last4, remaining: Math.max(0, (usedKey.limit || limit) - Math.max(newCount, (usedKey.gasUsed || 0) + 1)), limit: usedKey.limit || limit } }
       });
     }
 
@@ -1174,8 +1253,8 @@ Jawaban akhir:`;
         key: {
           label: usedKey.label,
           last4: usedKey.last4,
-          remaining: Math.max(0, limit - newCount),
-          limit
+          remaining: Math.max(0, (usedKey.limit || limit) - Math.max(newCount, (usedKey.gasUsed || 0) + 1)),
+          limit: usedKey.limit || limit
         }
       }
     });

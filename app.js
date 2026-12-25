@@ -1,5 +1,5 @@
 // Versi Aplikasi
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 const APP_BUILD_DATE = '2026-12-25';
 window.APP_VERSION = APP_VERSION;
 

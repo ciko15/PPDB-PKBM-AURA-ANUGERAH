@@ -135,3 +135,8 @@ GEMINI_DAILY_LIMIT=200
 - Pemakaian harian per key dicatat di Supabase tabel `copilot_ai_usage` (jalankan `supabase_ai_usage.sql`) atau `server/data/copilot_ai_usage.json` di lokal.
 - Sisa kuota tampil pada tombol `✨ AI Gemini` di Copilot.
 - Default batas harian 200 request/key (sesuaikan `GEMINI_DAILY_LIMIT` dengan kuota gratis akun Anda).
+
+### Sumber API Key Gemini untuk Copilot
+- Prioritas utama: daftar API key di menu **Database & Kuota API Gemini (Super Admin)** yang tersimpan di Google Sheet `API_Keys` (diambil lewat Apps Script `getApiKeys`).
+- Jika menu belum berisi key, baru memakai fallback environment (`GEMINI_API_KEY` / `GEMINI_API_KEY_1` dst).
+- Agar pemakaian Copilot ikut menambah kolom pemakaian di menu, deploy ulang `backend/Controller.gs` (action `incrementKeyUsage`) dan `backend/Model.gs` ke Apps Script.

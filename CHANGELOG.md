@@ -1,5 +1,13 @@
 # Changelog SIGAP AURA
 
+## [2.3.0] - 2026-12-25
+
+### Integrasi API Key Menu Super Admin
+- Copilot AI mengambil daftar API key Gemini langsung dari menu Database & Kuota API Gemini (Google Sheet API_Keys).
+- Environment variable hanya menjadi fallback jika menu belum berisi key.
+- Pemakaian Copilot AI menambah hitungan pemakaian key di menu (via action Apps Script incrementKeyUsage).
+- Sisa kuota di Copilot mengikuti limit & pemakaian tiap key di menu.
+
 ## [2.2.0] - 2026-12-25
 
 ### Rotasi API Key Gemini & Kuota

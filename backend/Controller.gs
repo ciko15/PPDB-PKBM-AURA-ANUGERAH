@@ -59,6 +59,9 @@ function doPost(e) {
       result = deleteSiswa(params.idSiswa);
     } else if (action === "getApiKeys") {
       result = getApiKeysListFromDB();
+    } else if (action === "incrementKeyUsage") {
+      incrementKeyUsageInDB(params.apiKey);
+      result = { message: "OK" };
     } else if (action === "addApiKey") {
       result = addApiKeyToDB(params.email, params.apiKey, params.limitHarian);
     } else if (action === "deleteApiKey") {
