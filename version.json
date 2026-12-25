@@ -1,9 +1,10 @@
 {
   "name": "SIGAP AURA",
   "description": "Sistem Informasi & Gerbang Akademik PKBM Aura Anugerah",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "buildDate": "2026-12-25",
   "changelog": [
+    "Percakapan Copilot kontekstual: follow-up memahami pertanyaan sebelumnya + riwayat untuk Gemini",
     "Optimasi kuota Gemini: hanya untuk pertanyaan materi, prompt ringkas, model lite, batas harian, cache bersama, fallback lokal",
     "Mode AI Gemini opsional di Copilot (hybrid dengan fallback lokal deterministik)",
     "Tutor Belajar AI Lokal (tanpa API AI): tanya jawab buku, ringkasan, kuis, catatan",

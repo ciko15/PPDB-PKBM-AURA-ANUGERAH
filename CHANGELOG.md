@@ -1,5 +1,12 @@
 # Changelog SIGAP AURA
 
+## [2.1.2] - 2026-12-25
+
+### Percakapan Kontekstual
+- Pertanyaan lanjutan (mis. "contohnya?", "maksudnya?", "lanjutkan") otomatis memahami pertanyaan sebelumnya.
+- Cache jawaban bersama memakai konteks pertanyaan sebelumnya agar tidak salah ambil jawaban.
+- Mode AI Gemini menerima riwayat beberapa percakapan terakhir untuk jawaban yang menyambung.
+
 ## [2.1.1] - 2026-12-25
 
 ### Optimasi AI Gemini

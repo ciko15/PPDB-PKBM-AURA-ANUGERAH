@@ -1,5 +1,5 @@
 // Versi Aplikasi
-const APP_VERSION = '2.1.1';
+const APP_VERSION = '2.1.2';
 const APP_BUILD_DATE = '2026-12-25';
 window.APP_VERSION = APP_VERSION;
 
@@ -14856,8 +14856,38 @@ function toggleCopilotAiMode() {
   updateCopilotAiModeUI();
 }
 
-async function askGeminiCopilot(question, localResult) {
+function buildCopilotContextualQuery(question, priorMessages) {
+  const q = String(question || '').trim();
+  const msgs = Array.isArray(priorMessages) ? priorMessages : [];
+  let lastUser = null;
+  let lastAssistant = null;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i];
+    if (!m) continue;
+    if (!lastAssistant && m.role === 'assistant' && m.text) lastAssistant = m;
+    if (!lastUser && m.role === 'user' && m.text) lastUser = m;
+    if (lastUser && lastAssistant) break;
+  }
+  if (!lastUser) return { query: q, contextual: false, prevUserQuestion: '' };
+
+  const qLower = q.toLowerCase();
+  const words = qLower.replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean);
+  const strongFollow = /\b(contohnya|lanjutkan|lanjut|maksudnya|yang tadi|sebelumnya|lebih jelas|lebih lengkap|bagaimana dengan)\b/i.test(qLower) && words.length <= 4;
+  const shortStart = /^(terus|lalu|kalau|kalo|gimana|kenapa|mengapa|kok bisa|contoh|itu|yang kedua|yang pertama|nya|di situ|disitu)\b/i.test(qLower) && words.length <= 2;
+  const isShort = words.length <= 2 && !/^(jelaskan|sebutkan|tuliskan|hitung|berapa)\b/i.test(qLower);
+  const isFollowUp = strongFollow || shortStart || isShort;
+  if (!isFollowUp) return { query: q, contextual: false, prevUserQuestion: lastUser.text };
+
+  const prevQ = String(lastUser.text || '').trim();
+  const combined = `${prevQ} ${q}`.trim();
+  return { query: combined, contextual: true, prevUserQuestion: prevQ };
+}
+
+async function askGeminiCopilot(question, localResult, history) {
   try {
+    const compactHistory = (Array.isArray(history) ? history.slice(-6) : [])
+      .filter(m => m && (m.role === 'user' || m.role === 'assistant') && m.text && !String(m.text).startsWith('⏳'))
+      .map(m => ({ role: m.role, text: String(m.text).slice(0, 600) }));
     const res = await fetch('/api/copilot?action=ai-answer', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -14865,7 +14895,8 @@ async function askGeminiCopilot(question, localResult) {
         question,
         localAnswer: localResult.answer || '',
         sources: localResult.sources || [],
-        intent: localResult.intent || ''
+        intent: localResult.intent || '',
+        history: compactHistory
       })
     });
     const cType = res.headers.get('content-type') || '';
@@ -15587,6 +15618,10 @@ async function copilotAsk(question) {
   const scopeIds = Array.isArray(copilotSelectedBookIds) && copilotSelectedBookIds.length
     ? [...copilotSelectedBookIds]
     : null;
+  const priorMessages = copilotChatMessages.slice(-8);
+  const contextInfo = buildCopilotContextualQuery(q, priorMessages);
+  const effectiveQuestion = contextInfo.query;
+  const cacheQuestion = contextInfo.contextual ? `${contextInfo.prevUserQuestion} ${q}`.trim() : q;
   copilotChatMessages.push({ role: 'user', text: q });
   renderCopilotChat();
   setCopilotIndexStatus('Mencari di buku...', 'busy');
@@ -15595,7 +15630,7 @@ async function copilotAsk(question) {
 
   try {
     // 1) Cek cache pertanyaan semua pengguna terlebih dulu (jawaban instan jika pernah ditanyakan)
-    const sharedMatch = await findSharedCopilotAnswer(q, scopeIds);
+    const sharedMatch = await findSharedCopilotAnswer(cacheQuestion, scopeIds);
     if (sharedMatch && sharedMatch.entry && sharedMatch.entry.answer) {
       const entry = sharedMatch.entry;
       const askCount = parseInt(entry.askCount, 10) || 1;
@@ -15608,7 +15643,7 @@ async function copilotAsk(question) {
         suggestions: entry.suggestions || []
       });
       // Catat bahwa pertanyaan ini dipakai lagi (tambah askCount)
-      saveSharedCopilotAnswer(q, entry, scopeIds);
+      saveSharedCopilotAnswer(cacheQuestion, entry, scopeIds);
     } else {
       const idx = await ensureMultiBookIndex();
       copilotChatMessages.pop();
@@ -15619,13 +15654,13 @@ async function copilotAsk(question) {
           sources: []
         });
       } else {
-        const res = window.PKBM_TUTOR.answerMultiQuestion(idx, q, { bookIds: scopeIds });
+        const res = window.PKBM_TUTOR.answerMultiQuestion(idx, effectiveQuestion, { bookIds: scopeIds });
         let finalAnswerText = res.answer;
         // AI Gemini hanya dipakai untuk pertanyaan materi (multi_qa) agar kuota hemat & fakta sekolah/hitungan tetap dari mesin lokal
         const aiEligible = res.ok && res.intent === 'multi_qa' && copilotAiMode && copilotAiAvailable && canUseCopilotAiToday();
         if (aiEligible) {
           setCopilotIndexStatus('Menyusun jawaban AI...', 'busy');
-          const aiAnswer = await askGeminiCopilot(q, res);
+          const aiAnswer = await askGeminiCopilot(q, res, priorMessages);
           if (aiAnswer) {
             finalAnswerText = aiAnswer;
             incrementCopilotAiUsage();
@@ -15639,7 +15674,7 @@ async function copilotAsk(question) {
           suggestions: res.suggestions || []
         });
         // Simpan ke riwayat bersama agar pertanyaan sama dari pengguna lain bisa dijawab cepat
-        if (res.ok) saveSharedCopilotAnswer(q, finalResult, scopeIds);
+        if (res.ok) saveSharedCopilotAnswer(cacheQuestion, finalResult, scopeIds);
       }
     }
   } catch (err) {

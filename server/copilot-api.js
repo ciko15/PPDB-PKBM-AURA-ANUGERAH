@@ -798,17 +798,24 @@ async function handleAiAnswer(req, res) {
       jenis: s.sourceType || 'book',
       label: s.sourceLabel || ''
     }));
+    const compactHistory = (Array.isArray(body.history) ? body.history.slice(-6) : [])
+      .filter(m => m && (m.role === 'user' || m.role === 'assistant') && m.text)
+      .map(m => ({ peran: m.role, teks: String(m.text).slice(0, 500) }));
 
     const promptText = `Kamu "Copilot Belajar PKBM". Jawab pertanyaan siswa dengan bahasa Indonesia yang jelas, ramah, dan ringkas (maksimal ±160 kata). Gunakan HANYA data referensi di bawah.
 
 Aturan:
 1. Jawab langsung pertanyaannya dulu, lalu bagian akhir "📚 Kaitannya dengan sumber referensi:".
-2. Jangan menambah fakta, judul, halaman, angka, atau rumus di luar data referensi.
-3. Pertahankan angka/nama/alamat persis seperti data referensi.
-4. Teks polos tanpa markdown (** atau #). Boleh emoji dan bullet •.
-5. Jika data belum tersedia, bilang jujur.
+2. Gunakan riwayat percakapan hanya untuk memahami pertanyaan lanjutan (mis. "contohnya?", "maksudnya?"), bukan sebagai sumber fakta baru.
+3. Jangan menambah fakta, judul, halaman, angka, atau rumus di luar data referensi.
+4. Pertahankan angka/nama/alamat persis seperti data referensi.
+5. Teks polos tanpa markdown (** atau #). Boleh emoji dan bullet •.
+6. Jika data belum tersedia, bilang jujur.
 
-Pertanyaan: ${question}
+Riwayat percakapan sebelumnya:
+${JSON.stringify(compactHistory)}
+
+Pertanyaan saat ini: ${question}
 
 Data referensi:
 ${JSON.stringify({ jawabanLokal: compactAnswer, sumber: compactSources })}
