@@ -208,8 +208,16 @@
       for (let i = 0; i < line.length; i++) {
         const ch = line[i];
         buf += ch;
-        const isEnd = (ch === '.' || ch === '!' || ch === '?') &&
+        let isEnd = (ch === '.' || ch === '!' || ch === '?') &&
           (i === line.length - 1 || /\s/.test(line[i + 1] || ''));
+        if (isEnd && ch === '.') {
+          // Jangan pecah pada singkatan umum (No. 54, RT. 003, Drs. H., M.Pd., dll.)
+          const before = buf.slice(0, -1).trimEnd();
+          const mWord = before.match(/([A-Za-z]+)$/);
+          const lastWord = mWord ? mWord[1] : '';
+          const isAbbrev = /^[A-Z]$/.test(lastWord) || /^(no|nomor|rt|rw|jl|jln|kec|kab|kel|desa|drs|dra|prof|ir|telp|telpon|fax|dll|dsb|dst|dkk|vs|nip|npsn|pd|si|spd|mpd|ssi|st|se|mm|mh)$/i.test(lastWord);
+          if (isAbbrev) isEnd = false;
+        }
         if (isEnd) {
           sentences.push(buf.trim());
           buf = '';
@@ -304,6 +312,11 @@
       if (re.test(qNorm)) found.push(subject);
     }
     return found;
+  }
+
+  function detectSchoolInfoIntent(qNorm) {
+    if (/\b(buku|materi|pelajaran|modul|soal|rumus|bab|ringkasan|kuis)\b/i.test(qNorm)) return false;
+    return /\b(npsn|nss|alamat|visi|misi|kepala sekolah|kepala pkbm|kontak|telepon|telp|whatsapp|wa|email|surel|profil sekolah|profil pkbm|profil lembaga|legalitas|akte|notaris|yayasan|koordinat|lokasi|peta|jam operasional|jam buka|program sekolah|program pkbm|deskripsi sekolah|tentang sekolah|tentang pkbm|info sekolah|informasi sekolah|sejarah sekolah|identitas sekolah|nama sekolah|nama lembaga|nama pkbm)\b/i.test(qNorm);
   }
 
   function detectLevelInQuery(qNorm) {
@@ -454,6 +467,93 @@
       keywords: [subjectLabel, levelLabel].filter(Boolean),
       suggestions: [...new Set(suggestions)].slice(0, 3),
       booksCount: booksToShow.length
+    };
+  }
+
+  function answerSchoolInfoQuery(index, question, qNorm) {
+    const pages = Array.isArray(index.schoolInfoPages) ? index.schoolInfoPages : [];
+    if (!pages.length) return null;
+    const rules = [
+      [/\b(npsn|nss|legalitas|akte|notaris|izin|terakreditasi|akreditasi)\b/i, ['NPSN', 'Legalitas']],
+      [/\b(alamat|lokasi|koordinat|peta|dimana|di\s+mana|letak)\b/i, ['Alamat']],
+      [/\bvisi\b/i, ['Visi']],
+      [/\bmisi\b/i, ['Misi']],
+      [/\bkepala\s+(sekolah|pkbm|lembaga)\b/i, ['Kepala Sekolah']],
+      [/\b(kontak|telepon|telp|whatsapp|wa|email|surel|hubungi|nomer\s+hp|nomor\s+hp)\b/i, ['Kontak']],
+      [/\bnama\s+(sekolah|lembaga|pkbm|yayasan)\b/i, ['Nama Lembaga']],
+      [/\b(program|deskripsi|profil|tentang\s+(sekolah|pkbm|lembaga))\b/i, ['Deskripsi', 'Nama Lembaga']],
+      [/\b(kegiatan|acara|agenda|pengumuman)\b/i, ['Kegiatan']]
+    ];
+    let wantedKeys = [];
+    for (const [re, keys] of rules) {
+      if (re.test(qNorm)) wantedKeys.push(...keys);
+    }
+    wantedKeys = [...new Set(wantedKeys)];
+
+    let matched = [];
+    if (wantedKeys.length) {
+      matched = pages.filter(p => {
+        const label = String(p.label || '').toLowerCase();
+        return wantedKeys.some(k => {
+          const key = k.toLowerCase();
+          if (key === 'kegiatan') return label.startsWith('kegiatan');
+          return label.includes(key);
+        });
+      });
+    }
+
+    // Jika tidak ada label yang cocok persis, coba cocokkan kata kunci isi halaman info sekolah
+    if (!matched.length) {
+      const tokensQ = tokenize(question).filter(t => !isSubjectOrLevelToken(t));
+      if (tokensQ.length) {
+        const scored = pages.map(p => {
+          const normText = normalizeText(p.text);
+          let sc = 0;
+          for (const t of tokensQ) {
+            if (normText.includes(t)) sc += 1;
+          }
+          return { p, sc };
+        }).filter(x => x.sc > 0).sort((a, b) => b.sc - a.sc);
+        if (scored.length) matched = scored.slice(0, 2).map(x => x.p);
+      }
+    }
+
+    // Pertanyaan umum "profil sekolah" / "info PKBM" -> tampilkan ringkasan info utama
+    const isGeneralProfileQuery = /\b(profil|tentang|info|informasi)\s+(sekolah|pkbm|lembaga)\b/i.test(qNorm)
+      && !/\b(npsn|alamat|visi|misi|kepala|kontak|telepon|email|program|kegiatan|legalitas|akreditasi)\b/i.test(qNorm);
+    if (isGeneralProfileQuery || (!matched.length && /\b(profil|tentang|info|informasi)\s+(sekolah|pkbm|lembaga)\b/i.test(qNorm))) {
+      const summaryPages = pages.filter(p => /Nama Lembaga|NPSN|Alamat|Visi|Misi|Deskripsi|Kepala Sekolah|Kontak/i.test(p.label));
+      if (summaryPages.length) matched = summaryPages.slice(0, 8);
+    }
+
+    if (!matched.length) {
+      return {
+        ok: false,
+        intent: 'school_info',
+        answer: 'Maaf, informasi sekolah tentang hal tersebut belum tersedia di Profil Lembaga PKBM. Coba tanyakan NPSN, alamat, visi/misi, kepala sekolah, kontak, atau program sekolah.',
+        sources: [],
+        keywords: [],
+        suggestions: ['Berapa NPSN PKBM?', 'Di mana alamat PKBM?', 'Apa visi dan misi PKBM?', 'Berapa kontak sekolah?']
+      };
+    }
+
+    matched.sort((a, b) => Number(a.page) - Number(b.page));
+    const lines = matched.map(p => String(p.text || '').trim()).filter(Boolean);
+    const sources = matched.map(p => ({
+      bookId: p.bookId,
+      bookName: p.bookName,
+      mapel: p.mapel,
+      page: p.page,
+      sourceType: 'school_info',
+      sourceLabel: p.label
+    }));
+    return {
+      ok: true,
+      intent: 'school_info',
+      answer: lines.join('\n'),
+      sources,
+      keywords: ['Informasi Sekolah'],
+      suggestions: []
     };
   }
 
@@ -686,6 +786,7 @@
     const globalTf = Object.create(null);
     const bookTf = Object.create(null);
     const formulasByPage = new Map();
+    const schoolInfoPages = [];
     const pageMap = new Map();
     let orderCounter = 0;
 
@@ -696,6 +797,16 @@
       const fKey = `${p.bookId || ''}|${p.page}`;
       const fLines = extractFormulaLines(p.text);
       if (fLines.length) formulasByPage.set(fKey, fLines);
+      if (p.sourceType === 'school_info') {
+        schoolInfoPages.push({
+          page: p.page,
+          label: p.sourceLabel || p.bookName || 'Informasi Sekolah',
+          text: p.text,
+          bookId: p.bookId || 'SOURCE-SCHOOL-INFO',
+          bookName: p.bookName || 'Informasi Sekolah PKBM',
+          mapel: p.mapel || 'Profil & Informasi Lembaga'
+        });
+      }
       const pageMeta = {
         page: p.page,
         bookId: p.bookId,
@@ -791,6 +902,7 @@
       bookTf,
       bookKeywords,
       formulasByPage,
+      schoolInfoPages,
       keywords,
       hasText: chunks.length > 0
     };
@@ -1119,8 +1231,20 @@
       };
     }
 
+    // Deteksi pertanyaan tentang profil/informasi sekolah -> jawab langsung dari data Profil Lembaga
+    let strictSchoolInfoIntent = false;
+    if (detectSchoolInfoIntent(qNorm)) {
+      const schoolAnswer = answerSchoolInfoQuery(index, question, qNorm);
+      if (schoolAnswer) return schoolAnswer;
+      const infoPool = pool.filter(ch => (ch.sourceType || 'book') === 'school_info');
+      if (infoPool.length) {
+        pool = infoPool;
+        strictSchoolInfoIntent = true;
+      }
+    }
+
     // Deteksi mapel & jenjang dari pertanyaan (mis. "materi matematika SD", "bahasa inggris", "IPA")
-    const subjectKeys = detectSubjectsInQuery(qNorm);
+    const subjectKeys = strictSchoolInfoIntent ? [] : detectSubjectsInQuery(qNorm);
     const levelKey = detectLevelInQuery(qNorm);
     if (subjectKeys.length) {
       const topicTokens = qTokens.filter(t => !isSubjectOrLevelToken(t));
@@ -1175,8 +1299,8 @@
         // Boost buku yang secara keseluruhan membahas topik pertanyaan
         score *= (1 + 0.95 * topicRel);
       }
-      // Boost kecil jika judul buku disebut persis dalam pertanyaan
-      if (chunk.bookName) {
+      // Boost kecil jika judul buku disebut persis dalam pertanyaan (khusus sumber buku)
+      if ((chunk.sourceType || 'book') === 'book' && chunk.bookName) {
         const bookTokens = tokenize(chunk.bookName);
         for (const qt of qTokens) {
           if (qt.length >= 4 && bookTokens.some(bt => bt === qt)) {
@@ -1196,6 +1320,16 @@
     const bestScore = scored.length ? scored[0].score : 0;
 
     if (!scored.length || bestScore < 0.12) {
+      if (strictSchoolInfoIntent) {
+        return {
+          ok: false,
+          intent: 'school_info',
+          answer: 'Maaf, informasi sekolah tentang hal tersebut belum tersedia di Profil Lembaga PKBM. Coba tanyakan NPSN, alamat, visi/misi, kepala sekolah, kontak, atau program sekolah.',
+          sources: [],
+          keywords: [],
+          suggestions: ['Berapa NPSN PKBM?', 'Di mana alamat PKBM?', 'Apa visi dan misi PKBM?', 'Berapa kontak sekolah?']
+        };
+      }
       if (solvedMath) {
         const mathParts = [
           solvedMath.summary || `Hasilnya ${solvedMath.result}.`,
